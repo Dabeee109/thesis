@@ -454,6 +454,32 @@ body.sidebar-collapsed .main-wrapper {
   border: 1px solid rgba(59, 130, 246, 0.75);
 }
 
+/* Reports & Analytics Highlight Styles */
+.report-fee-highlight-cell {
+  background: rgba(59, 130, 246, 0.14) !important;
+  color: #93c5fd !important;
+  font-weight: 800;
+}
+
+.report-kpi-highlighted {
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.65), 0 4px 18px rgba(59, 130, 246, 0.2) !important;
+  background: rgba(59, 130, 246, 0.08) !important;
+}
+
+@media print {
+  .sidebar,
+  .top-header,
+  #reports-date-filter-bar,
+  #btn-export-report-csv,
+  #btn-print-report-pdf {
+    display: none !important;
+  }
+  .main-wrapper {
+    margin-left: 0 !important;
+    padding: 0 !important;
+  }
+}
+
 .kanban-board::-webkit-scrollbar,
 .kanban-container::-webkit-scrollbar,
 .kanban-board-wrapper::-webkit-scrollbar {

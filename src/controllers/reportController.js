@@ -39,62 +39,149 @@ function buildDateRangeFilter(columnExpr, rawStartDate, rawEndDate) {
 }
 
 /**
- * Sales Performance Report (Daily, Weekly, Monthly, All-time + Custom Date Range)
+ * Normalized SQL expression for mode of payment (case-insensitive, trimmed).
+ * Ensures variations like 'GCash', 'gcash', ' GCASH ' all match cleanly.
+ */
+const PAYMENT_METHOD_SQL_EXPR = `LOWER(TRIM(COALESCE(
+  NULLIF(TRIM(p.payment_method), ''),
+  CASE WHEN NULLIF(o.gcash_ref, '') IS NOT NULL OR NULLIF(o.payment_ref_number, '') IS NOT NULL OR NULLIF(o.payment_proof_image, '') IS NOT NULL THEN 'gcash' ELSE 'cash' END
+)))`;
+
+/**
+ * Unified parameterized filter builder for all Reports & Analytics endpoints.
+ * Combines start_date/startDate, end_date/endDate, payment_mode, fee_type, and dining_mode with AND logic.
+ */
+function buildReportFilters(query = {}, options = {}) {
+  const dateCol = options.dateColumn || 'o.created_at';
+  const rawStart = query.startDate !== undefined ? query.startDate : query.start_date;
+  const rawEnd = query.endDate !== undefined ? query.endDate : query.end_date;
+
+  const dateFilter = buildDateRangeFilter(dateCol, rawStart, rawEnd);
+  if (dateFilter.error) {
+    return { error: dateFilter.error };
+  }
+
+  const rawPayment = query.payment_mode !== undefined ? query.payment_mode : (query.paymentMode !== undefined ? query.paymentMode : query.mode_of_payment);
+  const paymentMode = String(rawPayment || '').trim().toLowerCase();
+  const normalizedPaymentMode = (paymentMode && paymentMode !== 'all') ? paymentMode : '';
+
+  const rawFeeType = query.fee_type !== undefined ? query.fee_type : query.feeType;
+  const feeTypeRaw = String(rawFeeType || '').trim().toLowerCase();
+  let feeType = 'all';
+  if (feeTypeRaw === 'food' || feeTypeRaw === 'food_only' || feeTypeRaw === 'food_sales') {
+    feeType = 'food';
+  } else if (feeTypeRaw === 'delivery' || feeTypeRaw === 'shipping' || feeTypeRaw === 'rider_fee' || feeTypeRaw === 'shipping_only') {
+    feeType = 'delivery';
+  }
+
+  const rawDining = query.dining_mode !== undefined ? query.dining_mode : query.diningMode;
+  const diningRaw = String(rawDining || '').trim().toLowerCase();
+  let diningMode = 'all';
+  if (diningRaw === 'delivery') {
+    diningMode = 'delivery';
+  } else if (diningRaw === 'pickup' || diningRaw === 'pick-up' || diningRaw === 'pick up' || diningRaw === 'takeout') {
+    diningMode = 'pickup';
+  } else if (diningRaw === 'dine-in' || diningRaw === 'dine in' || diningRaw === 'dinein' || diningRaw === 'dine_in') {
+    diningMode = 'dine-in';
+  }
+
+  const clauses = [];
+  const params = [...dateFilter.params];
+  if (dateFilter.clause) {
+    // Strip leading " AND " since we join all clauses cleanly below
+    clauses.push(dateFilter.clause.replace(/^\s*AND\s+/i, ''));
+  }
+
+  if (normalizedPaymentMode && !options.skipPaymentFilter) {
+    clauses.push(`${PAYMENT_METHOD_SQL_EXPR} = ?`);
+    params.push(normalizedPaymentMode);
+  }
+
+  if (feeType === 'delivery') {
+    clauses.push(`COALESCE(o.delivery_fee, 0) > 0`);
+  }
+
+  if (diningMode === 'delivery') {
+    clauses.push(`(LOWER(TRIM(COALESCE(o.dining_mode, ''))) LIKE '%deliver%' OR (NULLIF(TRIM(COALESCE(o.dining_mode, '')), '') IS NULL AND LOWER(COALESCE(o.order_type, '')) = 'delivery'))`);
+  } else if (diningMode === 'pickup') {
+    clauses.push(`(LOWER(TRIM(COALESCE(o.dining_mode, ''))) LIKE '%pick%' OR LOWER(TRIM(COALESCE(o.dining_mode, ''))) LIKE '%take%' OR (NULLIF(TRIM(COALESCE(o.dining_mode, '')), '') IS NULL AND LOWER(COALESCE(o.order_type, '')) = 'pickup'))`);
+  } else if (diningMode === 'dine-in') {
+    clauses.push(`LOWER(TRIM(COALESCE(o.dining_mode, ''))) LIKE '%dine%'`);
+  }
+
+  const hasAnyFilter = Boolean(dateFilter.startDate || dateFilter.endDate || normalizedPaymentMode || feeType !== 'all' || diningMode !== 'all');
+
+  return {
+    error: null,
+    clause: clauses.length > 0 ? ` AND ${clauses.join(' AND ')}` : '',
+    params,
+    startDate: dateFilter.startDate,
+    endDate: dateFilter.endDate,
+    paymentMode: normalizedPaymentMode || 'all',
+    feeType,
+    diningMode,
+    hasAnyFilter
+  };
+}
+
+/**
+ * Sales Performance Report (Daily, Weekly, Monthly, All-time + Multi-Dimensional Filters)
  */
 async function getSalesReport(req, res) {
   try {
-    const { period = 'monthly', startDate, endDate } = req.query;
+    const { period = 'monthly' } = req.query;
 
-    const dateFilter = buildDateRangeFilter('o.created_at', startDate, endDate);
-    if (dateFilter.error) {
-      return res.status(400).json({ success: false, message: dateFilter.error });
+    const filter = buildReportFilters(req.query);
+    if (filter.error) {
+      return res.status(400).json({ success: false, message: filter.error });
     }
 
-    const hasDateFilter = Boolean(dateFilter.startDate || dateFilter.endDate);
+    const validOrderCond = `LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed'))`;
+    const mismatchCond = `(COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed'))`;
+    const revenueCol = filter.feeType === 'delivery'
+      ? 'COALESCE(o.delivery_fee, 0)'
+      : (filter.feeType === 'food' ? 'COALESCE(o.subtotal, 0)' : 'COALESCE(o.total_amount, 0)');
 
-    // 1. Overall Revenue & Order Aggregates
+    // 1. Overall Revenue & Order Aggregates (dynamically recalculated for ALL active filters)
     const [overall] = await db.query(
       `SELECT 
-        COUNT(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN 1 END) AS total_orders,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.total_amount ELSE 0 END), 0) AS gross_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.subtotal ELSE 0 END), 0) AS item_sales,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.delivery_fee ELSE 0 END), 0) AS delivery_sales,
-        COALESCE(AVG(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.total_amount ELSE NULL END), 0) AS average_order_value,
-        COALESCE(AVG(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.total_amount ELSE NULL END), 0) AS avg_order_value,
-        COALESCE(SUM(CASE WHEN (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN 1 ELSE 0 END), 0) AS payment_mismatches
+        COUNT(CASE WHEN ${validOrderCond} THEN 1 END) AS total_orders,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.total_amount ELSE 0 END), 0) AS gross_sales,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.subtotal ELSE 0 END), 0) AS item_sales,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.subtotal ELSE 0 END), 0) AS food_revenue,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.delivery_fee ELSE 0 END), 0) AS delivery_sales,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.delivery_fee ELSE 0 END), 0) AS shipping_fee_total,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN ${revenueCol} ELSE 0 END), 0) AS active_sales_total,
+        COALESCE(AVG(CASE WHEN ${validOrderCond} THEN ${revenueCol} ELSE NULL END), 0) AS average_order_value,
+        COALESCE(AVG(CASE WHEN ${validOrderCond} THEN ${revenueCol} ELSE NULL END), 0) AS avg_order_value,
+        COALESCE(SUM(CASE WHEN ${mismatchCond} THEN 1 ELSE 0 END), 0) AS payment_mismatches
       FROM orders o
       LEFT JOIN payments p ON p.order_id = o.id
-      WHERE 1=1 ${dateFilter.clause}`,
-      dateFilter.params
+      WHERE 1=1 ${filter.clause}`,
+      filter.params
     );
 
-    // 2. Revenue Breakdown by Payment Method (Cash, GCash, Xendit, Maya, MariBank, etc.)
-    // Only verified/non-cancelled/non-mismatched orders count toward transaction_count and total_revenue,
-    // while mismatch_count accurately counts all orders/payments flagged with a payment mismatch within the date range.
+    // 2. Revenue Breakdown by Payment Method (Cash, GCash, Xendit, etc.)
     const [rawPaymentBreakdown] = await db.query(
       `SELECT 
-        COALESCE(
-          LOWER(NULLIF(p.payment_method, '')),
-          CASE WHEN NULLIF(o.gcash_ref, '') IS NOT NULL OR NULLIF(o.payment_ref_number, '') IS NOT NULL OR NULLIF(o.payment_proof_image, '') IS NOT NULL THEN 'gcash' ELSE 'cash' END
-        ) AS payment_method,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN 1 ELSE 0 END), 0) AS transaction_count,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') AND NOT (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN o.total_amount ELSE 0 END), 0) AS total_revenue,
-        COALESCE(SUM(CASE WHEN (COALESCE(p.is_mismatch, 0) = 1 OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged' OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%' OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')) THEN 1 ELSE 0 END), 0) AS mismatch_count
+        ${PAYMENT_METHOD_SQL_EXPR} AS payment_method,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN 1 ELSE 0 END), 0) AS transaction_count,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN ${revenueCol} ELSE 0 END), 0) AS total_revenue,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.subtotal ELSE 0 END), 0) AS food_revenue,
+        COALESCE(SUM(CASE WHEN ${validOrderCond} THEN o.delivery_fee ELSE 0 END), 0) AS delivery_revenue,
+        COALESCE(SUM(CASE WHEN ${mismatchCond} THEN 1 ELSE 0 END), 0) AS mismatch_count
       FROM orders o
       LEFT JOIN payments p ON p.order_id = o.id
-      WHERE 1=1 ${dateFilter.clause}
-      GROUP BY COALESCE(
-        LOWER(NULLIF(p.payment_method, '')),
-        CASE WHEN NULLIF(o.gcash_ref, '') IS NOT NULL OR NULLIF(o.payment_ref_number, '') IS NOT NULL OR NULLIF(o.payment_proof_image, '') IS NOT NULL THEN 'gcash' ELSE 'cash' END
-      )
+      WHERE 1=1 ${filter.clause}
+      GROUP BY ${PAYMENT_METHOD_SQL_EXPR}
       ORDER BY total_revenue DESC, mismatch_count DESC`,
-      dateFilter.params
+      filter.params
     );
     const paymentBreakdown = (rawPaymentBreakdown || []).filter(
       row => Number(row.transaction_count || 0) > 0 || Number(row.mismatch_count || 0) > 0
     );
 
-    // 3. Top Selling Menu Items (Resilient LEFT JOIN with fallback)
+    // 3. Top Selling Menu Items (Filtered by active report criteria)
     let [topItems] = await db.query(
       `SELECT 
         COALESCE(m.name, oi.item_name) AS item_name,
@@ -106,17 +193,18 @@ async function getSalesReport(req, res) {
         COALESCE(SUM(COALESCE(oi.subtotal, oi.quantity * COALESCE(oi.unit_price, m.price, 0))), 0) AS revenue
       FROM order_items oi
       JOIN orders o ON oi.order_id = o.id
+      LEFT JOIN payments p ON p.order_id = o.id
       LEFT JOIN menu_items m ON oi.menu_item_id = m.id
       LEFT JOIN categories c ON m.category_id = c.id
-      WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') ${dateFilter.clause}
+      WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') ${filter.clause}
       GROUP BY COALESCE(m.name, oi.item_name), COALESCE(c.name, m.category, 'Uncategorized')
       ORDER BY units_sold DESC
       LIMIT 10`,
-      dateFilter.params
+      filter.params
     );
 
-    // Fallback: Only synthesize when no custom date filter is active and topItems is completely empty
-    if ((!topItems || topItems.length === 0) && !hasDateFilter) {
+    // Fallback: Only synthesize when NO filter is active and topItems is completely empty
+    if ((!topItems || topItems.length === 0) && !filter.hasAnyFilter) {
       try {
         const [rawOi] = await db.query(`
           SELECT 
@@ -140,7 +228,6 @@ async function getSalesReport(req, res) {
             total_revenue: parseFloat(r.revenue || 0)
           }));
         } else {
-          // Check if any paid/delivered orders exist and backfill line items if missing
           const [completedOrders] = await db.query(`
             SELECT id, subtotal, total_amount, order_type 
             FROM orders 
@@ -165,7 +252,6 @@ async function getSalesReport(req, res) {
               }
             }
 
-            // Re-query top items after backfill
             const [recheck] = await db.query(`
               SELECT 
                 COALESCE(m.name, oi.item_name) AS item_name,
@@ -199,23 +285,83 @@ async function getSalesReport(req, res) {
       `SELECT 
         o.order_type,
         COUNT(*) AS order_count,
-        COALESCE(SUM(o.total_amount), 0) AS total_revenue
+        COALESCE(SUM(${revenueCol}), 0) AS total_revenue
       FROM orders o
-      WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided') ${dateFilter.clause}
+      LEFT JOIN payments p ON p.order_id = o.id
+      WHERE ${validOrderCond} ${filter.clause}
       GROUP BY o.order_type`,
-      dateFilter.params
+      filter.params
     );
+
+    // 5. Filtered Sales Transactions List (for the detailed table with Payment Mode & Delivery Fee columns)
+    const [txRows] = await db.query(
+      `SELECT 
+        o.id,
+        o.order_number,
+        o.created_at,
+        c.first_name,
+        c.last_name,
+        o.order_type,
+        COALESCE(NULLIF(TRIM(o.dining_mode), ''), CASE WHEN o.order_type = 'pickup' THEN 'Pick-up' ELSE 'Delivery' END) AS dining_mode,
+        ${PAYMENT_METHOD_SQL_EXPR} AS payment_method,
+        COALESCE(NULLIF(o.payment_ref_number, ''), NULLIF(o.gcash_ref, ''), NULLIF(p.reference_no, '')) AS reference_number,
+        COALESCE(o.subtotal, 0) AS subtotal,
+        COALESCE(o.delivery_fee, 0) AS delivery_fee,
+        COALESCE(o.total_amount, 0) AS total_amount,
+        o.status,
+        COALESCE(o.payment_status, p.status, 'Paid') AS payment_status,
+        COALESCE(p.is_mismatch, 0) AS is_mismatch
+      FROM orders o
+      LEFT JOIN customers c ON o.customer_id = c.id
+      LEFT JOIN payments p ON p.order_id = o.id
+      WHERE ${validOrderCond} ${filter.clause}
+      ORDER BY o.created_at DESC, o.id DESC
+      LIMIT 250`,
+      filter.params
+    );
+
+    const transactions = (txRows || []).map(r => {
+      const fullName = [r.first_name, r.last_name].filter(Boolean).join(' ').trim();
+      const rawOrdNum = String(r.order_number || '').replace(/^#/, '');
+      const payMethodNorm = String(r.payment_method || 'cash').trim().toLowerCase();
+      return {
+        id: r.id,
+        order_number: `#${rawOrdNum}`,
+        raw_order_number: rawOrdNum,
+        created_at: r.created_at,
+        customer_name: fullName || 'Walk-in / Customer',
+        order_type: r.order_type || 'delivery',
+        dining_mode: r.dining_mode || (r.order_type === 'pickup' ? 'Pick-up' : 'Delivery'),
+        payment_method: payMethodNorm,
+        payment_method_label: payMethodNorm.toUpperCase(),
+        reference_number: r.reference_number ? String(r.reference_number).trim() : 'N/A',
+        subtotal: parseFloat(r.subtotal || 0),
+        delivery_fee: parseFloat(r.delivery_fee || 0),
+        total_amount: parseFloat(r.total_amount || 0),
+        status: r.status || 'pending',
+        payment_status: r.payment_status || 'Paid',
+        is_mismatch: Boolean(r.is_mismatch)
+      };
+    });
 
     return res.json({
       success: true,
       period,
-      startDate: dateFilter.startDate,
-      endDate: dateFilter.endDate,
+      startDate: filter.startDate,
+      endDate: filter.endDate,
+      filters: {
+        startDate: filter.startDate,
+        endDate: filter.endDate,
+        payment_mode: filter.paymentMode,
+        fee_type: filter.feeType,
+        dining_mode: filter.diningMode
+      },
       summary: overall[0],
       overall: overall[0],
       paymentBreakdown,
       topItems,
-      orderTypeBreakdown
+      orderTypeBreakdown,
+      transactions
     });
   } catch (err) {
     console.error('[Sales Report Error]', err);
@@ -229,15 +375,15 @@ async function getSalesReport(req, res) {
  */
 async function getTransactionsByMethod(req, res) {
   try {
-    const { method = '', startDate, endDate } = req.query;
+    const { method = '' } = req.query;
     const normalizedMethod = String(method || '').trim().toLowerCase();
     if (!normalizedMethod) {
       return res.status(400).json({ success: false, message: 'Payment method query parameter is required.' });
     }
 
-    const dateFilter = buildDateRangeFilter('o.created_at', startDate, endDate);
-    if (dateFilter.error) {
-      return res.status(400).json({ success: false, message: dateFilter.error });
+    const filter = buildReportFilters(req.query, { skipPaymentFilter: true });
+    if (filter.error) {
+      return res.status(400).json({ success: false, message: filter.error });
     }
 
     const [rows] = await db.query(
@@ -246,7 +392,9 @@ async function getTransactionsByMethod(req, res) {
         o.order_number,
         c.first_name,
         c.last_name,
-        COALESCE(LOWER(NULLIF(p.payment_method, '')), 'cash') AS payment_method,
+        ${PAYMENT_METHOD_SQL_EXPR} AS payment_method,
+        o.subtotal,
+        o.delivery_fee,
         o.total_amount,
         COALESCE(NULLIF(o.payment_ref_number, ''), NULLIF(p.reference_no, '')) AS raw_reference_number,
         o.status,
@@ -256,15 +404,17 @@ async function getTransactionsByMethod(req, res) {
       LEFT JOIN customers c ON o.customer_id = c.id
       LEFT JOIN payments p ON p.order_id = o.id
       WHERE LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'voided')
-        AND COALESCE(LOWER(NULLIF(p.payment_method, '')), 'cash') = ?
-        ${dateFilter.clause}
+        AND ${PAYMENT_METHOD_SQL_EXPR} = ?
+        ${filter.clause}
       ORDER BY o.created_at DESC, o.id DESC`,
-      [normalizedMethod, ...dateFilter.params]
+      [normalizedMethod, ...filter.params]
     );
 
     let totalAmountSum = 0;
     const transactions = (rows || []).map(r => {
-      const amountNum = parseFloat(r.total_amount || 0);
+      const amountNum = filter.feeType === 'delivery'
+        ? parseFloat(r.delivery_fee || 0)
+        : (filter.feeType === 'food' ? parseFloat(r.subtotal || 0) : parseFloat(r.total_amount || 0));
       totalAmountSum += amountNum;
       const isCash = normalizedMethod === 'cash';
       const refNum = (!isCash && r.raw_reference_number && String(r.raw_reference_number).trim())
@@ -279,6 +429,8 @@ async function getTransactionsByMethod(req, res) {
         raw_order_number: rawOrdNum,
         customer_name: fullName || 'Walk-in / Customer',
         amount_paid: amountNum.toFixed(2),
+        subtotal: parseFloat(r.subtotal || 0).toFixed(2),
+        delivery_fee: parseFloat(r.delivery_fee || 0).toFixed(2),
         reference_number: refNum,
         payment_method: normalizedMethod.toUpperCase(),
         status: r.status,
@@ -290,8 +442,8 @@ async function getTransactionsByMethod(req, res) {
     return res.json({
       success: true,
       method: normalizedMethod.toUpperCase(),
-      startDate: dateFilter.startDate,
-      endDate: dateFilter.endDate,
+      startDate: filter.startDate,
+      endDate: filter.endDate,
       totalCount: transactions.length,
       totalAmountPaid: (Math.round(totalAmountSum * 100) / 100).toFixed(2),
       transactions
@@ -370,14 +522,13 @@ async function getDeliveryReport(req, res) {
 }
 
 /**
- * Export Orders and Transactions to CSV Format
+ * Export Orders and Transactions to CSV Format (respects ALL active report filters)
  */
 async function exportOrdersCSV(req, res) {
   try {
-    const { startDate, endDate } = req.query;
-    const dateFilter = buildDateRangeFilter('o.created_at', startDate, endDate);
-    if (dateFilter.error) {
-      return res.status(400).json({ success: false, message: dateFilter.error });
+    const filter = buildReportFilters(req.query);
+    if (filter.error) {
+      return res.status(400).json({ success: false, message: filter.error });
     }
 
     const [orders] = await db.query(
@@ -387,25 +538,26 @@ async function exportOrdersCSV(req, res) {
         CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, '')) AS customer_name,
         c.phone_number,
         o.order_type,
+        COALESCE(NULLIF(TRIM(o.dining_mode), ''), CASE WHEN o.order_type = 'pickup' THEN 'Pick-up' ELSE 'Delivery' END) AS dining_mode,
         o.status AS order_status,
         o.subtotal,
         o.delivery_fee,
         o.total_amount,
-        p.payment_method,
-        p.status AS payment_status,
+        ${PAYMENT_METHOD_SQL_EXPR} AS payment_method,
+        COALESCE(o.payment_status, p.status, 'pending') AS payment_status,
         p.amount_paid,
-        p.reference_no,
+        COALESCE(NULLIF(o.payment_ref_number, ''), NULLIF(o.gcash_ref, ''), NULLIF(p.reference_no, '')) AS reference_no,
         p.is_mismatch,
         d.vehicle_type,
         d.distance_km,
         d.final_fare
       FROM orders o
-      JOIN customers c ON o.customer_id = c.id
+      LEFT JOIN customers c ON o.customer_id = c.id
       LEFT JOIN payments p ON o.id = p.order_id
       LEFT JOIN deliveries d ON o.id = d.order_id
-      WHERE 1=1 ${dateFilter.clause}
+      WHERE 1=1 ${filter.clause}
       ORDER BY o.created_at DESC`,
-      dateFilter.params
+      filter.params
     );
 
     const headers = [
@@ -413,12 +565,13 @@ async function exportOrdersCSV(req, res) {
       'Date & Time',
       'Customer Name',
       'Phone Number',
+      'Dining Mode',
       'Order Type',
       'Order Status',
-      'Subtotal (PHP)',
-      'Delivery Fee (PHP)',
+      'Food Subtotal (PHP)',
+      'Rider / Delivery Fee (PHP)',
       'Total Amount (PHP)',
-      'Payment Method',
+      'Mode of Payment',
       'Payment Status',
       'Amount Paid',
       'Reference No',
@@ -434,14 +587,15 @@ async function exportOrdersCSV(req, res) {
       const line = [
         `"${row.order_number}"`,
         `"${row.created_at}"`,
-        `"${(row.customer_name || '').replace(/"/g, '""')}"`,
+        `"${(row.customer_name || '').trim().replace(/"/g, '""')}"`,
         `"${row.phone_number || ''}"`,
-        `"${row.order_type}"`,
-        `"${row.order_status}"`,
-        parseFloat(row.subtotal).toFixed(2),
-        parseFloat(row.delivery_fee).toFixed(2),
-        parseFloat(row.total_amount).toFixed(2),
-        `"${row.payment_method || 'cash'}"`,
+        `"${row.dining_mode || row.order_type || ''}"`,
+        `"${row.order_type || ''}"`,
+        `"${row.order_status || ''}"`,
+        parseFloat(row.subtotal || 0).toFixed(2),
+        parseFloat(row.delivery_fee || 0).toFixed(2),
+        parseFloat(row.total_amount || 0).toFixed(2),
+        `"${String(row.payment_method || 'cash').toUpperCase()}"`,
         `"${row.payment_status || 'pending'}"`,
         parseFloat(row.amount_paid || 0).toFixed(2),
         `"${row.reference_no || ''}"`,
@@ -463,14 +617,13 @@ async function exportOrdersCSV(req, res) {
 
 /**
  * Payment Mismatches & Reconciliation Log (FR10)
- * GET /api/reports/payment-mismatches?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+ * GET /api/reports/payment-mismatches?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&payment_mode=...&fee_type=...&dining_mode=...
  */
 async function getPaymentMismatches(req, res) {
   try {
-    const { startDate, endDate } = req.query;
-    const dateFilter = buildDateRangeFilter('o.created_at', startDate, endDate);
-    if (dateFilter.error) {
-      return res.status(400).json({ success: false, message: dateFilter.error });
+    const filter = buildReportFilters(req.query);
+    if (filter.error) {
+      return res.status(400).json({ success: false, message: filter.error });
     }
 
     const [rows] = await db.query(
@@ -479,10 +632,7 @@ async function getPaymentMismatches(req, res) {
         o.order_number,
         c.first_name,
         c.last_name,
-        COALESCE(
-          LOWER(NULLIF(p.payment_method, '')),
-          CASE WHEN NULLIF(o.gcash_ref, '') IS NOT NULL OR NULLIF(o.payment_ref_number, '') IS NOT NULL OR NULLIF(o.payment_proof_image, '') IS NOT NULL THEN 'gcash' ELSE 'cash' END
-        ) AS payment_method,
+        ${PAYMENT_METHOD_SQL_EXPR} AS payment_method,
         COALESCE(NULLIF(p.reference_no, ''), NULLIF(o.payment_ref_number, ''), NULLIF(o.gcash_ref, '')) AS raw_reference_number,
         COALESCE(o.total_amount, p.amount_expected, 0) AS expected_total,
         COALESCE(p.amount_paid, 0) AS amount_paid,
@@ -499,9 +649,9 @@ async function getPaymentMismatches(req, res) {
         OR LOWER(COALESCE(p.status, '')) = 'mismatch_flagged'
         OR LOWER(COALESCE(o.payment_status, '')) LIKE '%mismatch%'
         OR LOWER(COALESCE(o.payment_status, '')) IN ('invalid', 'rejected', 'invalid payment', 'failed')
-      ) ${dateFilter.clause}
+      ) ${filter.clause}
       ORDER BY o.created_at DESC, o.id DESC`,
-      dateFilter.params
+      filter.params
     );
 
     const mismatches = (rows || []).map(r => {
@@ -550,8 +700,8 @@ async function getPaymentMismatches(req, res) {
 
     return res.json({
       success: true,
-      startDate: dateFilter.startDate,
-      endDate: dateFilter.endDate,
+      startDate: filter.startDate,
+      endDate: filter.endDate,
       totalCount: mismatches.length,
       mismatches
     });
@@ -562,6 +712,7 @@ async function getPaymentMismatches(req, res) {
 }
 
 module.exports = {
+  buildReportFilters,
   getSalesReport,
   getTransactionsByMethod,
   getPaymentMismatches,

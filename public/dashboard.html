@@ -656,80 +656,128 @@
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-wrap: wrap; gap: 14px;">
             <div>
               <h2>Sales & Operations Reports (FR10)</h2>
-              <p style="color: var(--text-muted); font-size: 0.88rem;">Detailed transaction summaries, date range filtering, and payment method drill-down analytics</p>
+              <p style="color: var(--text-muted); font-size: 0.88rem;">Multi-dimensional sales analytics by Mode of Payment, Fee Type (Food vs. Rider/Shipping), Dining Mode, and Date Range</p>
             </div>
             <div style="display: flex; gap: 10px; align-items: center;">
               <a id="btn-export-report-csv" href="/api/reports/export-csv" class="btn btn-secondary btn-sm" download>
-                📥 Export Orders CSV
+                📥 Export Filtered CSV
               </a>
-              <button class="btn btn-primary btn-sm" onclick="window.print()">
-                🖨️ Print Report
+              <button type="button" id="btn-print-report-pdf" class="btn btn-primary btn-sm" onclick="window.print()">
+                🖨️ Print / Export PDF
               </button>
             </div>
           </div>
 
-          <!-- Date Range Filter Bar (Part 1) -->
-          <div class="card" id="reports-date-filter-bar" style="margin-bottom: 20px; padding: 16px 20px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle);">
-            <div style="display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px;">
-              <div style="display: flex; align-items: flex-end; flex-wrap: wrap; gap: 14px;">
+          <!-- Unified Multi-Dimensional Filter Bar -->
+          <div class="card" id="reports-date-filter-bar" style="margin-bottom: 20px; padding: 18px 20px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle);">
+            <!-- Row 1: Payment Mode, Charge/Fee Type, Dining Mode -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 14px;">
+              <div>
+                <label for="report-filter-payment" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
+                  💳 Mode of Payment
+                </label>
+                <select id="report-filter-payment" class="form-control" onchange="applyReportFilters()" style="width: 100%; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;">
+                  <option value="all">All Payments (Cash, GCash, Xendit)</option>
+                  <option value="cash">💵 Cash Only</option>
+                  <option value="gcash">📱 GCash Only</option>
+                  <option value="xendit">💳 Xendit Only</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="report-filter-fee-type" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
+                  🛵 Charge / Fee Type
+                </label>
+                <select id="report-filter-fee-type" class="form-control" onchange="applyReportFilters()" style="width: 100%; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;">
+                  <option value="all">All Charges (Food + Delivery)</option>
+                  <option value="food">🍽️ Food Sales Only</option>
+                  <option value="delivery">🛵 Shipping / Rider's Fee Only</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="report-filter-dining-mode" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
+                  🏪 Dining Mode
+                </label>
+                <select id="report-filter-dining-mode" class="form-control" onchange="applyReportFilters()" style="width: 100%; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;">
+                  <option value="all">All Modes</option>
+                  <option value="dine-in">🪑 Dine-in</option>
+                  <option value="pickup">🛍️ Pickup</option>
+                  <option value="delivery">🛵 Delivery</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Row 2: Custom Date Range Picker & Quick Presets + Reset -->
+            <div style="display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding-top: 12px; border-top: 1px dashed var(--border-subtle);">
+              <div style="display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px;">
                 <div>
-                  <label for="report-start-date" style="display: block; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
+                  <label for="report-start-date" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
                     📅 Start Date
                   </label>
-                  <input type="date" id="report-start-date" class="form-control" onchange="handleReportDateChange('start')" style="min-width: 155px; padding: 8px 12px; font-size: 0.88rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
+                  <input type="date" id="report-start-date" class="form-control" onchange="handleReportDateChange('start')" style="min-width: 150px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
                 </div>
                 <div>
-                  <label for="report-end-date" style="display: block; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
+                  <label for="report-end-date" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
                     📅 End Date
                   </label>
-                  <input type="date" id="report-end-date" class="form-control" onchange="handleReportDateChange('end')" style="min-width: 155px; padding: 8px 12px; font-size: 0.88rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
+                  <input type="date" id="report-end-date" class="form-control" onchange="handleReportDateChange('end')" style="min-width: 150px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
                 </div>
-                <div>
-                  <button type="button" id="btn-apply-report-filter" class="btn btn-primary btn-sm" onclick="applyReportDateFilter()" style="padding: 9px 16px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
-                    <span>🔍 Apply Filter</span>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button type="button" id="btn-apply-report-filter" class="btn btn-primary btn-sm" onclick="applyReportDateFilter()" style="padding: 9px 15px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
+                    <span>🔍 Apply Filters</span>
+                  </button>
+                  <button type="button" id="btn-reset-report-filters" class="btn btn-secondary btn-sm" onclick="resetReportFilters()" style="padding: 9px 14px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">
+                    <span>↺ Reset Filters</span>
                   </button>
                 </div>
               </div>
 
-              <!-- Quick-Preset Buttons -->
+              <!-- Quick Date Presets -->
               <div style="display: flex; flex-direction: column; gap: 6px;">
-                <span style="font-size: 0.75rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Quick Presets:</span>
+                <span style="font-size: 0.74rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Date Presets:</span>
                 <div style="display: flex; flex-wrap: wrap; gap: 8px;">
                   <button type="button" id="btn-preset-today" class="btn btn-secondary btn-sm report-preset-btn" data-preset="today" onclick="setReportDatePreset('today')" style="font-size: 0.8rem; padding: 6px 12px;">Today</button>
-                  <button type="button" id="btn-preset-last7" class="btn btn-secondary btn-sm report-preset-btn" data-preset="last7" onclick="setReportDatePreset('last7')" style="font-size: 0.8rem; padding: 6px 12px;">Last 7 Days</button>
+                  <button type="button" id="btn-preset-last7" class="btn btn-secondary btn-sm report-preset-btn" data-preset="last7" onclick="setReportDatePreset('last7')" style="font-size: 0.8rem; padding: 6px 12px;">This Week</button>
                   <button type="button" id="btn-preset-month" class="btn btn-secondary btn-sm report-preset-btn" data-preset="month" onclick="setReportDatePreset('month')" style="font-size: 0.8rem; padding: 6px 12px;">This Month</button>
-                  <button type="button" id="btn-preset-all" class="btn btn-secondary btn-sm report-preset-btn active" data-preset="all" onclick="setReportDatePreset('all')" style="font-size: 0.8rem; padding: 6px 12px; border-color: var(--brand-primary); color: var(--brand-crema);">All Time / Reset Filter</button>
+                  <button type="button" id="btn-preset-all" class="btn btn-secondary btn-sm report-preset-btn active" data-preset="all" onclick="setReportDatePreset('all')" style="font-size: 0.8rem; padding: 6px 12px; border-color: var(--brand-primary); color: var(--brand-crema);">All Time</button>
                 </div>
               </div>
             </div>
 
+            <div id="report-date-validation-msg" style="display: none; margin-top: 10px; padding: 8px 12px; border-radius: 6px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4); color: #fcd34d; font-size: 0.8rem;"></div>
+
             <div style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-subtle); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 0.82rem;">
               <div id="report-active-range-badge" style="color: var(--brand-gold); font-weight: 600;">
-                📊 Active Range: All Time
+                📊 Active Filters: All Time • All Payments • All Charges • All Modes
               </div>
               <div style="color: var(--text-muted); font-size: 0.78rem;">
-                💡 Tip: Click any row in <strong>Revenue by Payment Method</strong> to inspect individual transactions.
+                💡 Tip: Combine Payment Mode, Charge Type, Dining Mode &amp; Date Range freely — KPIs, tables &amp; CSV/PDF exports update together.
               </div>
             </div>
           </div>
 
-          <!-- Dynamic Summary KPIs for Selected Date Range -->
+          <!-- Dynamic Summary KPIs for Active Filters -->
           <div id="report-summary-kpis" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; margin-bottom: 22px;">
-            <div class="card" style="padding: 16px; border-left: 3px solid var(--brand-gold);">
-              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Filtered Gross Sales</div>
+            <div class="card" id="report-kpi-card-sales" style="padding: 16px; border-left: 3px solid var(--brand-gold);">
+              <div id="report-kpi-gross-sales-label" style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Total Sales</div>
               <div id="report-kpi-gross-sales" style="font-size: 1.45rem; font-weight: 800; color: var(--brand-gold); margin-top: 4px;">₱0.00</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px;">Avg Order: <strong id="report-kpi-avg-order" style="color: #10b981;">₱0.00</strong></div>
             </div>
             <div class="card" style="padding: 16px; border-left: 3px solid var(--brand-primary);">
-              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Filtered Orders</div>
+              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Total Orders</div>
               <div id="report-kpi-total-orders" style="font-size: 1.45rem; font-weight: 800; color: var(--text-primary); margin-top: 4px;">0</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px;">Verified non-cancelled</div>
             </div>
-            <div class="card" style="padding: 16px; border-left: 3px solid #10b981;">
-              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Average Order Value</div>
-              <div id="report-kpi-avg-order" style="font-size: 1.45rem; font-weight: 800; color: #10b981; margin-top: 4px;">₱0.00</div>
+            <div class="card" id="report-kpi-card-food" style="padding: 16px; border-left: 3px solid #10b981;">
+              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Food Revenue</div>
+              <div id="report-kpi-food-revenue" style="font-size: 1.45rem; font-weight: 800; color: #10b981; margin-top: 4px;">₱0.00</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px;">Excludes delivery fees</div>
             </div>
-            <div class="card" style="padding: 16px; border-left: 3px solid #3b82f6;">
-              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Delivery Fee Revenue</div>
+            <div class="card" id="report-kpi-card-delivery" style="padding: 16px; border-left: 3px solid #3b82f6;">
+              <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Total Shipping / Rider's Fees</div>
               <div id="report-kpi-delivery-sales" style="font-size: 1.45rem; font-weight: 800; color: #93c5fd; margin-top: 4px;">₱0.00</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px;">Collected delivery charges</div>
             </div>
             <div class="card" style="padding: 16px; border-left: 3px solid #ef4444; cursor: pointer;" onclick="const el = document.getElementById('report-mismatches-card'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });" title="Click to jump to Payment Mismatches & Reconciliation Log">
               <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -737,6 +785,7 @@
                 <span style="font-size: 0.9rem;">⚠️</span>
               </div>
               <div id="report-kpi-payment-mismatches" style="font-size: 1.45rem; font-weight: 800; color: #f87171; margin-top: 4px;">0</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 4px;">Click to view log ↓</div>
             </div>
           </div>
 
@@ -744,14 +793,14 @@
             <!-- Payment Method Revenue -->
             <div class="card">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
-                <h3 style="font-size: 1.1rem; margin: 0;">Revenue by Payment Method</h3>
+                <h3 style="font-size: 1.1rem; margin: 0;">Revenue by Mode of Payment</h3>
                 <span style="font-size: 0.76rem; color: var(--brand-primary); font-weight: 600;">Click a row to drill down →</span>
               </div>
               <div class="table-container" style="margin-top: 0;">
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th>Method</th>
+                      <th>Mode of Payment</th>
                       <th>Transactions</th>
                       <th>Total Revenue</th>
                       <th>Mismatches</th>
@@ -779,6 +828,46 @@
                   <tbody id="report-top-items-tbody"></tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          <!-- Filtered Sales Transactions Ledger (with Mode of Payment & Rider/Delivery Fee Columns) -->
+          <div id="report-transactions-card" class="card" style="margin-top: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+              <div>
+                <h3 style="font-size: 1.1rem; margin: 0; display: flex; align-items: center; gap: 8px;">
+                  <span>🧾 Sales Transactions Ledger</span>
+                  <span id="report-transactions-count-badge" style="font-size: 0.74rem; font-weight: 700; padding: 2px 10px; border-radius: 999px; background: rgba(212, 163, 115, 0.16); color: var(--brand-gold); border: 1px solid rgba(212, 163, 115, 0.4);">0 Transactions</span>
+                </h3>
+                <p id="report-transactions-subtitle" style="font-size: 0.8rem; color: var(--text-muted); margin: 4px 0 0 0;">
+                  Verified sales transactions matching active filters with Mode of Payment and Shipping / Rider's Fee breakdown.
+                </p>
+              </div>
+              <div id="report-transactions-summary-pill" style="font-size: 0.82rem; font-weight: 700; color: var(--brand-crema); background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); padding: 6px 12px; border-radius: 8px;">
+                Summary Total: ₱0.00
+              </div>
+            </div>
+            <div class="table-container" style="margin-top: 0;">
+              <table class="data-table" id="report-transactions-table">
+                <thead>
+                  <tr>
+                    <th>Order #</th>
+                    <th>Date &amp; Time</th>
+                    <th>Customer</th>
+                    <th>Dining Mode</th>
+                    <th>Payment Mode</th>
+                    <th>Food Revenue</th>
+                    <th id="th-report-delivery-fee">Rider / Delivery Fee</th>
+                    <th>Total Amount</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="report-transactions-tbody">
+                  <tr>
+                    <td colspan="9" style="text-align: center; padding: 22px; color: var(--text-muted);">Loading sales transactions...</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
 

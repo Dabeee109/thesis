@@ -485,7 +485,7 @@ function normalizeOrderKanbanStatus(order) {
 }
 
 function parseOrderScheduledMs(order) {
-  if (!order) return Date.now();
+  if (!order) return 0;
   const candidates = [order.scheduled_time_iso, order.scheduled_time, order.arriving_time, order.created_at];
   for (const raw of candidates) {
     if (!raw) continue;
@@ -501,7 +501,7 @@ function parseOrderScheduledMs(order) {
       if (!isNaN(parsed.getTime())) return parsed.getTime();
     }
   }
-  return Date.now();
+  return 0;
 }
 
 function formatScheduledTimeShort(ms, nowMs = Date.now()) {
@@ -3270,10 +3270,13 @@ async function loadFeedback() {
 }
 
 // ----------------------------------------------------------------------------
-// 7. Reports & Business Analytics (FR10) — Date Range Filter & Drill-Down Modal
+// 7. Reports & Business Analytics (FR10) — Multi-Dimensional Filter & Drill-Down
 // ----------------------------------------------------------------------------
 let activeReportStartDate = '';
 let activeReportEndDate = '';
+let activeReportPaymentMode = 'all';
+let activeReportFeeType = 'all';
+let activeReportDiningMode = 'all';
 
 function formatPhpCurrency(amount) {
   const num = Number(amount || 0);
@@ -3385,9 +3388,80 @@ function setReportDatePreset(preset) {
   applyReportDateFilter();
 }
 
+function applyReportFilters() {
+  applyReportDateFilter();
+}
+window.applyReportFilters = applyReportFilters;
+
+function resetReportFilters() {
+  const startInput = document.getElementById('report-start-date');
+  const endInput = document.getElementById('report-end-date');
+  const paySelect = document.getElementById('report-filter-payment');
+  const feeSelect = document.getElementById('report-filter-fee-type');
+  const diningSelect = document.getElementById('report-filter-dining-mode');
+  const validationEl = document.getElementById('report-date-validation-msg');
+
+  if (startInput) startInput.value = '';
+  if (endInput) endInput.value = '';
+  if (paySelect) paySelect.value = 'all';
+  if (feeSelect) feeSelect.value = 'all';
+  if (diningSelect) diningSelect.value = 'all';
+  if (validationEl) {
+    validationEl.style.display = 'none';
+    validationEl.textContent = '';
+  }
+
+  activeReportStartDate = '';
+  activeReportEndDate = '';
+  activeReportPaymentMode = 'all';
+  activeReportFeeType = 'all';
+  activeReportDiningMode = 'all';
+
+  updateReportPresetButtonsHighlight('all');
+  loadReports();
+}
+window.resetReportFilters = resetReportFilters;
+
+function formatPaymentModeLabel(mode) {
+  const m = String(mode || 'all').toLowerCase();
+  if (m === 'cash') return 'Cash Only';
+  if (m === 'gcash') return 'GCash Only';
+  if (m === 'xendit') return 'Xendit Only';
+  return 'All Payments';
+}
+
+function formatFeeTypeLabel(feeType) {
+  const f = String(feeType || 'all').toLowerCase();
+  if (f === 'food') return 'Food Sales Only';
+  if (f === 'delivery') return "Shipping / Rider's Fee Only";
+  return 'All Charges';
+}
+
+function formatDiningModeFilterLabel(diningMode) {
+  const d = String(diningMode || 'all').toLowerCase();
+  if (d === 'dine-in') return 'Dine-in';
+  if (d === 'pickup') return 'Pickup';
+  if (d === 'delivery') return 'Delivery';
+  return 'All Modes';
+}
+
+function renderReportPaymentBadge(method) {
+  const m = String(method || 'cash').toLowerCase();
+  if (m === 'gcash') {
+    return `<span class="badge badge-gcash" style="white-space: nowrap;">📱 GCASH</span>`;
+  }
+  if (m === 'xendit') {
+    return `<span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.5); white-space: nowrap;">💳 XENDIT</span>`;
+  }
+  return `<span class="badge badge-cash" style="white-space: nowrap;">💵 ${escapeHtml(m.toUpperCase())}</span>`;
+}
+
 function applyReportDateFilter() {
   const startInput = document.getElementById('report-start-date');
   const endInput = document.getElementById('report-end-date');
+  const paySelect = document.getElementById('report-filter-payment');
+  const feeSelect = document.getElementById('report-filter-fee-type');
+  const diningSelect = document.getElementById('report-filter-dining-mode');
   const validationEl = document.getElementById('report-date-validation-msg');
 
   let startVal = startInput ? (startInput.value || '').trim() : '';
@@ -3406,6 +3480,9 @@ function applyReportDateFilter() {
 
   activeReportStartDate = startVal;
   activeReportEndDate = endVal;
+  activeReportPaymentMode = paySelect ? (paySelect.value || 'all') : activeReportPaymentMode;
+  activeReportFeeType = feeSelect ? (feeSelect.value || 'all') : activeReportFeeType;
+  activeReportDiningMode = diningSelect ? (diningSelect.value || 'all') : activeReportDiningMode;
   loadReports();
 }
 
@@ -3413,42 +3490,149 @@ async function loadReports() {
   try {
     const startInput = document.getElementById('report-start-date');
     const endInput = document.getElementById('report-end-date');
+    const paySelect = document.getElementById('report-filter-payment');
+    const feeSelect = document.getElementById('report-filter-fee-type');
+    const diningSelect = document.getElementById('report-filter-dining-mode');
+
     const startDate = startInput ? (startInput.value || '').trim() : activeReportStartDate;
     const endDate = endInput ? (endInput.value || '').trim() : activeReportEndDate;
+    const paymentMode = paySelect ? (paySelect.value || 'all').trim().toLowerCase() : activeReportPaymentMode;
+    const feeType = feeSelect ? (feeSelect.value || 'all').trim().toLowerCase() : activeReportFeeType;
+    const diningMode = diningSelect ? (diningSelect.value || 'all').trim().toLowerCase() : activeReportDiningMode;
 
     activeReportStartDate = startDate;
     activeReportEndDate = endDate;
+    activeReportPaymentMode = paymentMode;
+    activeReportFeeType = feeType;
+    activeReportDiningMode = diningMode;
 
     const queryParams = new URLSearchParams();
     if (startDate) queryParams.set('startDate', startDate);
     if (endDate) queryParams.set('endDate', endDate);
+    if (paymentMode && paymentMode !== 'all') queryParams.set('payment_mode', paymentMode);
+    if (feeType && feeType !== 'all') queryParams.set('fee_type', feeType);
+    if (diningMode && diningMode !== 'all') queryParams.set('dining_mode', diningMode);
     const qs = queryParams.toString();
 
     const rangeBadge = document.getElementById('report-active-range-badge');
     if (rangeBadge) {
-      rangeBadge.textContent = formatReportRangeLabel(startDate, endDate);
+      const rangeText = formatReportRangeLabel(startDate, endDate);
+      const payText = formatPaymentModeLabel(paymentMode);
+      const feeText = formatFeeTypeLabel(feeType);
+      const diningText = formatDiningModeFilterLabel(diningMode);
+      rangeBadge.textContent = `📊 Active Filters: ${rangeText} • ${payText} • ${feeText} • ${diningText}`;
     }
 
     const csvBtn = document.getElementById('btn-export-report-csv');
     if (csvBtn) {
-      csvBtn.href = `/api/reports/export-csv${qs ? '?' + qs : ''}`;
+      const csvParams = new URLSearchParams(queryParams);
+      const authToken = (typeof API !== 'undefined' && typeof API.getToken === 'function') ? API.getToken() : localStorage.getItem('token');
+      if (authToken) csvParams.set('token', authToken);
+      const csvQs = csvParams.toString();
+      csvBtn.href = `/api/reports/export-csv${csvQs ? '?' + csvQs : ''}`;
     }
 
     const res = await API.get(`/reports/sales${qs ? '?' + qs : ''}`);
     if (res && res.success) {
-      // Update Summary KPI Cards dynamically for the selected date range
+      // Update Summary KPI Cards dynamically for ALL active filters
       const overall = res.overall || {};
       const grossSalesEl = document.getElementById('report-kpi-gross-sales');
+      const grossSalesLabelEl = document.getElementById('report-kpi-gross-sales-label');
       const totalOrdersEl = document.getElementById('report-kpi-total-orders');
       const avgOrderEl = document.getElementById('report-kpi-avg-order');
+      const foodRevenueEl = document.getElementById('report-kpi-food-revenue');
       const deliverySalesEl = document.getElementById('report-kpi-delivery-sales');
+      const deliveryKpiCard = document.getElementById('report-kpi-card-delivery');
+      const foodKpiCard = document.getElementById('report-kpi-card-food');
       const paymentMismatchesEl = document.getElementById('report-kpi-payment-mismatches');
 
-      if (grossSalesEl) grossSalesEl.textContent = formatPhpCurrency(overall.gross_sales || 0);
+      const isDeliveryOnly = feeType === 'delivery';
+      const isFoodOnly = feeType === 'food';
+      const mainTotalValue = isDeliveryOnly
+        ? Number(overall.delivery_sales || 0)
+        : (isFoodOnly ? Number(overall.food_revenue !== undefined ? overall.food_revenue : (overall.item_sales || 0)) : Number(overall.gross_sales || 0));
+
+      if (grossSalesLabelEl) {
+        grossSalesLabelEl.textContent = isDeliveryOnly
+          ? "Collected Shipping / Rider's Fees"
+          : (isFoodOnly ? 'Filtered Food Sales' : 'Total Sales');
+      }
+      if (grossSalesEl) grossSalesEl.textContent = formatPhpCurrency(mainTotalValue);
       if (totalOrdersEl) totalOrdersEl.textContent = String(Number(overall.total_orders || 0));
       if (avgOrderEl) avgOrderEl.textContent = formatPhpCurrency(overall.avg_order_value || 0);
+      if (foodRevenueEl) foodRevenueEl.textContent = formatPhpCurrency(overall.food_revenue !== undefined ? overall.food_revenue : (overall.item_sales || 0));
       if (deliverySalesEl) deliverySalesEl.textContent = formatPhpCurrency(overall.delivery_sales || 0);
       if (paymentMismatchesEl) paymentMismatchesEl.textContent = String(Number(overall.payment_mismatches || 0));
+
+      if (deliveryKpiCard) deliveryKpiCard.classList.toggle('report-kpi-highlighted', isDeliveryOnly);
+      if (foodKpiCard) foodKpiCard.classList.toggle('report-kpi-highlighted', isFoodOnly);
+
+      // Highlight Rider / Delivery Fee column header when Shipping / Rider's Fee Only is selected
+      const feeTh = document.getElementById('th-report-delivery-fee');
+      if (feeTh) {
+        feeTh.classList.toggle('report-fee-highlight-cell', isDeliveryOnly);
+      }
+
+      // Render Filtered Sales Transactions Ledger
+      const txTbody = document.getElementById('report-transactions-tbody');
+      const txCountBadge = document.getElementById('report-transactions-count-badge');
+      const txSummaryPill = document.getElementById('report-transactions-summary-pill');
+      const txSubtitle = document.getElementById('report-transactions-subtitle');
+      const txList = Array.isArray(res.transactions) ? res.transactions : [];
+
+      if (txCountBadge) {
+        txCountBadge.textContent = `${txList.length} ${txList.length === 1 ? 'Transaction' : 'Transactions'}`;
+      }
+      if (txSummaryPill) {
+        const pillLabel = isDeliveryOnly
+          ? `Total Rider / Shipping Fees: ${formatPhpCurrency(overall.delivery_sales || 0)}`
+          : (isFoodOnly
+            ? `Total Food Revenue: ${formatPhpCurrency(overall.food_revenue !== undefined ? overall.food_revenue : (overall.item_sales || 0))}`
+            : `Total Sales: ${formatPhpCurrency(overall.gross_sales || 0)} (Delivery Fees: ${formatPhpCurrency(overall.delivery_sales || 0)})`);
+        txSummaryPill.textContent = pillLabel;
+      }
+      if (txSubtitle) {
+        txSubtitle.textContent = isDeliveryOnly
+          ? "Showing only Delivery orders with Rider / Shipping Fee > ₱0.00. Rider / Delivery Fee column is highlighted."
+          : "Verified sales transactions matching active filters with Mode of Payment and Shipping / Rider's Fee breakdown.";
+      }
+
+      if (txTbody) {
+        txTbody.innerHTML = '';
+        if (txList.length === 0) {
+          txTbody.innerHTML = `
+            <tr>
+              <td colspan="9" style="text-align: center; padding: 24px; color: var(--text-muted);">
+                No sales transactions found matching the selected filters.
+              </td>
+            </tr>
+          `;
+        } else {
+          txList.forEach(tx => {
+            const tr = document.createElement('tr');
+            const createdStr = tx.created_at ? new Date(tx.created_at).toLocaleString('en-PH', {
+              month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit'
+            }) : '—';
+            const feeCellClass = isDeliveryOnly ? ' class="report-fee-highlight-cell"' : '';
+            tr.innerHTML = `
+              <td>
+                <button type="button" onclick="viewOrderDetails(${Number(tx.id)})" style="background: rgba(212, 163, 115, 0.12); border: 1px solid rgba(212, 163, 115, 0.35); color: var(--brand-gold); font-weight: 800; font-size: 0.8rem; padding: 4px 9px; border-radius: 6px; cursor: pointer;">
+                  ${escapeHtml(tx.order_number || '#' + tx.id)}
+                </button>
+              </td>
+              <td style="font-size: 0.82rem; color: var(--text-secondary); white-space: nowrap;">${escapeHtml(createdStr)}</td>
+              <td><strong>${escapeHtml(tx.customer_name || 'Walk-in / Customer')}</strong></td>
+              <td><span class="badge ${String(tx.order_type).toLowerCase() === 'delivery' ? 'badge-dispatched' : 'badge-preparing'}">${escapeHtml(tx.dining_mode || tx.order_type || '')}</span></td>
+              <td>${renderReportPaymentBadge(tx.payment_method)}</td>
+              <td>${formatPhpCurrency(tx.subtotal || 0)}</td>
+              <td${feeCellClass}>${formatPhpCurrency(tx.delivery_fee || 0)}</td>
+              <td><strong>${formatPhpCurrency(tx.total_amount || 0)}</strong></td>
+              <td><span class="badge badge-${escapeHtml(tx.status || 'pending')}">${escapeHtml(tx.status || 'pending')}</span></td>
+            `;
+            txTbody.appendChild(tr);
+          });
+        }
+      }
 
       // Payment Breakdown Table (Interactive Drill-Down Rows)
       const payTbody = document.getElementById('report-payments-tbody');
@@ -3696,6 +3880,8 @@ async function openPaymentMethodModal(method) {
     params.set('method', normalizedMethod);
     if (startDate) params.set('startDate', startDate);
     if (endDate) params.set('endDate', endDate);
+    if (activeReportFeeType && activeReportFeeType !== 'all') params.set('fee_type', activeReportFeeType);
+    if (activeReportDiningMode && activeReportDiningMode !== 'all') params.set('dining_mode', activeReportDiningMode);
 
     const res = await API.get(`/reports/transactions-by-method?${params.toString()}`);
     if (!res || !res.success) {
