@@ -61,6 +61,30 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.strictEqual(latteFix.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
     assert.match(latteFix.replyLog, /wala po kaming latte/i);
     assert.doesNotMatch(latteFix.replyLog, /Nandito po ako upang tulungan/i);
+
+    // Direct order phrases for non-existent item MUST explicitly inform customer item is unavailable
+    for (const phrase of [
+      'pa add nga ako ng latte',
+      'Hello pa order po ng isang latte',
+      'isang latte',
+      'Gusto ko lang mag order ng isang latte'
+    ]) {
+      const r = await nlpEngine.handleEmergencyBaristaFallback(psid, session, phrase);
+      assert.strictEqual(r.intent, 'PRODUCT_AVAILABILITY_INQUIRY', `Failed for "${phrase}"`);
+      assert.match(r.replyLog, /wala po kaming latte/i, `Must clearly state latte is unavailable for "${phrase}"`);
+      assert.match(r.replyLog, /Caramel Macchiato|Drinks & Milktea/i, `Must suggest drink alternatives for "${phrase}"`);
+    }
+
+    // Generic order phrase without a specific item must still ask for item name & qty
+    const genericOrder = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'gusto ko mag order');
+    assert.match(genericOrder.replyLog, /Pakisabi lamang po ang pangalan ng item at dami/i);
+
+    // Direct order phrase for a REAL available menu item must route to cart ordering (not just "Opo! Available po")
+    const realOrderSession = await getSession('TEST_REAL_ORDER_1');
+    realOrderSession.cart = [];
+    const realOrderRes = await nlpEngine.handleEmergencyBaristaFallback('TEST_REAL_ORDER_1', realOrderSession, 'pa order po ng 1 Classic Burger');
+    assert.ok(realOrderSession.cart.length > 0, 'Real available item in direct order phrase must be added to cart');
+    assert.notStrictEqual(realOrderRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
   });
 
   await t.test('2. Out-of-stock real menu item explicitly states out of stock & offers real available alternatives; available item confirms price', async () => {
@@ -145,6 +169,11 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.strictEqual(offHoursHollow.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
     assert.match(offHoursHollow.replyLog, /wala po kaming hallowblocks/i);
     assert.match(offHoursHollow.replyLog, /9:00 AM/i);
+
+    const offHoursDirectLatte = await nlpEngine.handleMessageEvent(psid, 'pa add nga ako ng latte', null);
+    assert.strictEqual(offHoursDirectLatte.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(offHoursDirectLatte.replyLog, /wala po kaming latte/i);
+    assert.match(offHoursDirectLatte.replyLog, /9:00 AM/i);
 
     // Flip live client config to OPEN and verify instant reflection
     await systemSettingsService.updateSystemSettings({

@@ -2540,8 +2540,8 @@ async function handleMessageEventUnlocked(psid, incomingText = '', payload = nul
             return { intent: 'BROWSE_MENU_CLOSED', confidence: 1.0, replyLog: preMenuNote };
           }
 
-          const availCheck = await checkLiveProductAvailability(text);
-          if (availCheck) {
+          const availCheck = await checkLiveProductAvailability(text, { allowOrderPhrases: true });
+          if (availCheck && (!availCheck.available || !availCheck.isOrderPhrase)) {
             const combinedReply = `${availCheck.reply}\n\nℹ️ Paalala po: Sarado po ang aming kitchen ngayong oras na ito (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time), pero maaari po kayong mag-advance pre-order para sa aming susunod na opening.`;
             await sendQuickReplies(psid, combinedReply, [
               { title: '📋 Tingnan ang Menu', payload: 'MENU_HOME' },
@@ -3442,35 +3442,51 @@ function buildLiveStoreHoursReply(storeSchedule, storeSettings) {
 }
 
 /**
- * Check LIVE product availability against the database when a customer asks:
- * e.g. "May hollowblocks po kayo?", "Meron ba kayong latte?", "latte hindi platter A", "Available pa ba ang Biscoff Cheesecake?"
+ * Check LIVE product availability against the database when a customer asks or tries to order:
+ * e.g. "May hollowblocks po kayo?", "Meron ba kayong latte?", "latte hindi platter A",
+ * "pa add nga ako ng latte", "Hello pa order po ng isang latte", "isang latte", "Gusto ko lang mag order ng isang latte".
  * Uses strict whole-word matching so "latte" never falsely matches "Platter A".
  */
-async function checkLiveProductAvailability(rawText = '') {
+async function checkLiveProductAvailability(rawText = '', options = {}) {
   const raw = String(rawText || '').trim();
   if (!raw) return null;
 
+  const allowOrderPhrases = Boolean(options && options.allowOrderPhrases);
   const isAvailQuestion = /\b(?:may|meron(?:\s*ba)?|mayroon|available\s*(?:pa\s*)?ba|do\s*you\s*(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba|tinda\s*(?:po\s*)?ba|may\s*tinda)\b/i.test(raw);
   const correctionMatch = raw.match(/^\s*([a-z0-9\s'-]{2,40}?)\s+(?:hindi|di|not)\s+([a-z0-9\s'-]{2,40})\s*$/i);
-  if (!isAvailQuestion && !correctionMatch) return null;
+  const isOrderVerb = allowOrderPhrases && /\b(?:pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|gusto\s*ko(?:\s*(?:lang|po|sanang|sana))*\s*(?:mag[\s-]?order|umorder|ng)|kuha\s*(?:ako|ng)|kunin\s*(?:ko|ang)|order(?:in)?(?:\s*po)?\s+ng|add(?:\s*(?:po|nga|ako))*\s+ng|i[\s-]?add|padeliver(?:\s*ng)?|i\s*want|can\s*i\s*(?:get|order|have)|give\s*me)\b/i.test(raw);
+  const qtyLedMatch = allowOrderPhrases && raw.match(/^\s*(?:(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|po|boss|ate|kuya|sir|maam)\s*,?\s*)*(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\s+([a-z0-9][a-z0-9\s'&-]{1,40})\s*$/i);
+
+  const isOrderPhrase = !isAvailQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch);
+  if (!isAvailQuestion && !correctionMatch && !isOrderPhrase) return null;
 
   // Exclude non-product operational/policy questions
   const norm = normalize(raw);
-  if (/\b(?:menu|gcash|cash|xendit|payment|bayad|delivery|deliver|pickup|pick\s*up|dine\s*in|wifi|parking|discount|senior|pwd|promo|add[\s-]*ons?|addons?|toppings?|open|bukas|sarado|rider|order|cart|track|cancel|refund|change|sukli|resibo|receipt|staff|agent|tao)\b/i.test(norm)) {
+  if (/\b(?:menu|gcash|cash|xendit|payment|bayad|delivery|deliver|pickup|pick\s*up|dine\s*in|wifi|parking|discount|senior|pwd|promo|add[\s-]*ons?|addons?|toppings?|open|bukas|sarado|rider|cart|track|cancel|refund|change|sukli|resibo|receipt|staff|agent|tao|checkout|check\s*out|status|reset)\b/i.test(norm)) {
     return null;
   }
 
   // Extract the queried product name cleanly
-  let queried = correctionMatch
-    ? correctionMatch[1].trim()
-    : raw
+  let queried = '';
+  if (correctionMatch) {
+    queried = correctionMatch[1].trim();
+  } else if (qtyLedMatch && !isAvailQuestion && !isOrderVerb) {
+    queried = qtyLedMatch[1].trim();
+  } else {
+    queried = raw
       .replace(/[?!.,]+/g, ' ')
-      .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
-      .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang)\b/gi, ' ')
+      .replace(/\b(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|kuya|ate|boss|sir|maam)\b/gi, ' ')
+      .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|can\s+i\s+(?:get|order|have)|i\s+want(?:\s+to\s+order)?|give\s+me|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
+      .replace(/\b(?:gusto\s*ko(?:\s*(?:lang|po|sana))*\s*(?:mag[\s-]?order|umorder|order|ng)?|pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|i[\s-]?add|padeliver|kuha\s*ako|kunin\s*ko|orderin|order|add)\b/gi, ' ')
+      .replace(/\b(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\b/gi, ' ')
+      .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|ako|ko|nga|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang|muna|sana|please|pls)\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
 
-  if (!queried || queried.length < 2) return null;
+  // Reject empty or generic non-specific words so "gusto ko mag order" still asks what item they want
+  const genericWords = /^(?:pagkain|food|inumin|drink|drinks|kape|coffee|meal|meals|snacks?|something|anything|ito|yan|yun|iyon|lahat)$/i;
+  if (!queried || queried.length < 2 || genericWords.test(queried)) return null;
 
   try {
     const [allItems] = await db.query(
@@ -3556,6 +3572,7 @@ async function checkLiveProductAvailability(rawText = '') {
         return {
           found: true,
           available: true,
+          isOrderPhrase,
           item: matchedItem,
           queriedProduct: queried,
           reply: `Opo! Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
@@ -3569,6 +3586,7 @@ async function checkLiveProductAvailability(rawText = '') {
       return {
         found: true,
         available: false,
+        isOrderPhrase,
         item: matchedItem,
         queriedProduct: queried,
         alternatives: alts,
@@ -3586,6 +3604,7 @@ async function checkLiveProductAvailability(rawText = '') {
     return {
       found: false,
       available: false,
+      isOrderPhrase,
       item: null,
       queriedProduct: queried,
       alternatives: alts,
@@ -3649,9 +3668,16 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '') {
     };
   }
 
-  // 0c. Live Product Availability / Non-Menu Item Check ("May hollowblocks po kayo?", "May chicken feet po kayo?", "Available pa ba...")
-  const availCheck = await checkLiveProductAvailability(rawText);
+  // 0c. Live Product Availability & Direct Order Item Check ("May hollowblocks?", "pa order po ng isang latte", "isang latte", "pa order ng 1 Classic Burger")
+  const availCheck = await checkLiveProductAvailability(rawText, { allowOrderPhrases: true });
   if (availCheck) {
+    // If customer directly ordered an AVAILABLE real menu item, route it straight to handleOrderItemText so it adds to cart!
+    if (availCheck.isOrderPhrase && availCheck.found && availCheck.available) {
+      const orderAttempt = await handleOrderItemText(psid, session, rawText, { intent: 'ORDER_ITEM', confidence: 0.9, entities: {} });
+      if (orderAttempt && orderAttempt.intent !== 'FALLBACK' && orderAttempt.intent !== 'AI_EMERGENCY_BARISTA_FALLBACK') {
+        return orderAttempt;
+      }
+    }
     await sendQuickReplies(psid, availCheck.reply, quickReplies);
     await saveSession(session);
     return {
