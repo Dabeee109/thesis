@@ -455,6 +455,35 @@ body.sidebar-collapsed .main-wrapper {
 }
 
 /* Reports & Analytics Highlight Styles */
+.report-date-picker {
+  color-scheme: dark;
+  cursor: pointer;
+  caret-color: transparent;
+  user-select: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.report-date-picker:hover {
+  border-color: var(--brand-primary) !important;
+}
+
+.report-date-picker:focus {
+  outline: none;
+  border-color: var(--brand-gold) !important;
+  box-shadow: 0 0 0 2px rgba(212, 163, 115, 0.25);
+}
+
+.report-date-picker::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.95;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.report-date-picker::-webkit-calendar-picker-indicator:hover {
+  background: rgba(212, 163, 115, 0.22);
+}
+
 .report-fee-highlight-cell {
   background: rgba(59, 130, 246, 0.14) !important;
   color: #93c5fd !important;

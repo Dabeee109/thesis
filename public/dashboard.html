@@ -715,13 +715,13 @@
                   <label for="report-start-date" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
                     📅 Start Date
                   </label>
-                  <input type="date" id="report-start-date" class="form-control" onchange="handleReportDateChange('start')" style="min-width: 150px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
+                  <input type="date" id="report-start-date" class="form-control report-date-picker" onclick="openReportDatePicker(this)" onkeydown="return handleReportDateKeydown(event, this)" onchange="handleReportDateChange('start')" title="Click to select Start Date from calendar" style="min-width: 160px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
                 </div>
                 <div>
                   <label for="report-end-date" style="display: block; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--brand-crema); margin-bottom: 6px;">
                     📅 End Date
                   </label>
-                  <input type="date" id="report-end-date" class="form-control" onchange="handleReportDateChange('end')" style="min-width: 150px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
+                  <input type="date" id="report-end-date" class="form-control report-date-picker" onclick="openReportDatePicker(this)" onkeydown="return handleReportDateKeydown(event, this)" onchange="handleReportDateChange('end')" title="Click to select End Date from calendar" style="min-width: 160px; padding: 8px 12px; font-size: 0.86rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: 6px;" />
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
                   <button type="button" id="btn-apply-report-filter" class="btn btn-primary btn-sm" onclick="applyReportDateFilter()" style="padding: 9px 15px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">

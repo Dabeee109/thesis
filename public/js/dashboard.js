@@ -3322,6 +3322,31 @@ function formatReportRangeLabel(startDate, endDate) {
   return 'All Time';
 }
 
+function openReportDatePicker(inputEl) {
+  if (!inputEl) return;
+  try {
+    if (typeof inputEl.showPicker === 'function') {
+      inputEl.showPicker();
+    }
+  } catch (err) {
+    // Fallback if browser already has picker open
+  }
+}
+window.openReportDatePicker = openReportDatePicker;
+
+function handleReportDateKeydown(event, inputEl) {
+  if (!event) return false;
+  if (event.key === 'Tab' || event.key === 'Escape') {
+    return true;
+  }
+  event.preventDefault();
+  if (event.key === 'Enter' || event.key === ' ') {
+    openReportDatePicker(inputEl);
+  }
+  return false;
+}
+window.handleReportDateKeydown = handleReportDateKeydown;
+
 function handleReportDateChange(changedField) {
   const startInput = document.getElementById('report-start-date');
   const endInput = document.getElementById('report-end-date');
