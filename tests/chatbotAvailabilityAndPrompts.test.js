@@ -47,6 +47,20 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     const feet = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'May chicken feet po kayo?');
     assert.strictEqual(feet.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
     assert.match(feet.replyLog, /wala po kaming chicken feet/i);
+    assert.doesNotMatch(feet.replyLog, /\*/, 'Must not leak raw markdown asterisks in Messenger plain text');
+
+    // Whole-word check: "latte" MUST NOT falsely match "Platter A" ("p-latte-r")
+    const latte = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Meron ba kayong latte?');
+    assert.strictEqual(latte.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(latte.replyLog, /wala po kaming latte/i);
+    assert.doesNotMatch(latte.replyLog, /Platter A/i, 'Must NEVER falsely match "latte" inside "Platter A"');
+    assert.match(latte.replyLog, /Caramel Macchiato|Drinks & Milktea/i, 'Should recommend coffee/drink alternatives');
+
+    // Follow-up correction: "latte hindi platter A"
+    const latteFix = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'latte hindi platter A');
+    assert.strictEqual(latteFix.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(latteFix.replyLog, /wala po kaming latte/i);
+    assert.doesNotMatch(latteFix.replyLog, /Nandito po ako upang tulungan/i);
   });
 
   await t.test('2. Out-of-stock real menu item explicitly states out of stock & offers real available alternatives; available item confirms price', async () => {

@@ -2565,7 +2565,7 @@ async function handleMessageEventUnlocked(psid, incomingText = '', payload = nul
             session.dining_mode = diningModePick.dining_mode;
             session.orderType = diningModePick.orderType;
             await saveSession(session);
-            const modeClosedMsg = `Noted po sa **${diningModePick.dining_mode}**! Paalala lamang po na sarado po ang aming kitchen sa ngayon (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time). Maaari na po kayong pumili sa aming menu para i-schedule ang inyong advance pre-order sa aming pagbubukas (${storeSchedule.openTimeFormatted}):`;
+            const modeClosedMsg = `Noted po sa ${diningModePick.dining_mode}! Paalala lamang po na sarado po ang aming kitchen sa ngayon (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time). Maaari na po kayong pumili sa aming menu para i-schedule ang inyong advance pre-order sa aming pagbubukas (${storeSchedule.openTimeFormatted}):`;
             await sendTextMessage(psid, modeClosedMsg);
             await sendFullMenu(psid, session);
             return { intent: `DINING_MODE_${diningModePick.orderType.toUpperCase()}`, confidence: 1.0, replyLog: modeClosedMsg };
@@ -3436,22 +3436,23 @@ function buildLiveStoreHoursReply(storeSchedule, storeSettings) {
   const isOpen = Boolean(storeSchedule && storeSchedule.isOpen);
 
   if (!isOpen) {
-    return `Paumanhin po, **sarado po ang ${storeName} ngayon**. Ang aming operating hours ay **${openFmt} - ${closeFmt}** (Manila Time), at matatagpuan po kami sa **${storeAddress}** (store delivery hanggang ${maxRadius} km radius). Maaari po kayong mag-browse ng menu o mag-advance pre-order para sa aming pagbubukas!`;
+    return `Paumanhin po, sarado po ang ${storeName} ngayon. Ang aming operating hours ay ${openFmt} - ${closeFmt} (Manila Time), at matatagpuan po kami sa ${storeAddress} (store delivery hanggang ${maxRadius} km radius). Maaari po kayong mag-browse ng menu o mag-advance pre-order para sa aming pagbubukas!`;
   }
-  return `Opo, **bukas po ang ${storeName} ngayon**! Ang aming operating hours ay **${openFmt} - ${closeFmt}** (Manila Time), at matatagpuan po kami sa **${storeAddress}** (store delivery hanggang ${maxRadius} km radius). Pwede po kayong mag-order for Dine-in, Pick-up, o Delivery!`;
+  return `Opo, bukas po ang ${storeName} ngayon! Ang aming operating hours ay ${openFmt} - ${closeFmt} (Manila Time), at matatagpuan po kami sa ${storeAddress} (store delivery hanggang ${maxRadius} km radius). Pwede po kayong mag-order for Dine-in, Pick-up, o Delivery!`;
 }
 
 /**
  * Check LIVE product availability against the database when a customer asks:
- * e.g. "May hollowblocks po kayo?", "May chicken feet po kayo?", "Available pa ba ang Biscoff Cheesecake?"
- * Returns a grounded response if it is a product availability inquiry, or null otherwise.
+ * e.g. "May hollowblocks po kayo?", "Meron ba kayong latte?", "latte hindi platter A", "Available pa ba ang Biscoff Cheesecake?"
+ * Uses strict whole-word matching so "latte" never falsely matches "Platter A".
  */
 async function checkLiveProductAvailability(rawText = '') {
   const raw = String(rawText || '').trim();
   if (!raw) return null;
 
   const isAvailQuestion = /\b(?:may|meron(?:\s*ba)?|mayroon|available\s*(?:pa\s*)?ba|do\s*you\s*(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba|tinda\s*(?:po\s*)?ba|may\s*tinda)\b/i.test(raw);
-  if (!isAvailQuestion) return null;
+  const correctionMatch = raw.match(/^\s*([a-z0-9\s'-]{2,40}?)\s+(?:hindi|di|not)\s+([a-z0-9\s'-]{2,40})\s*$/i);
+  if (!isAvailQuestion && !correctionMatch) return null;
 
   // Exclude non-product operational/policy questions
   const norm = normalize(raw);
@@ -3460,12 +3461,14 @@ async function checkLiveProductAvailability(rawText = '') {
   }
 
   // Extract the queried product name cleanly
-  let queried = raw
-    .replace(/[?!.,]+/g, ' ')
-    .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
-    .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang)\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let queried = correctionMatch
+    ? correctionMatch[1].trim()
+    : raw
+      .replace(/[?!.,]+/g, ' ')
+      .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
+      .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
   if (!queried || queried.length < 2) return null;
 
@@ -3482,25 +3485,68 @@ async function checkLiveProductAvailability(rawText = '') {
     const itemsList = Array.isArray(allItems) ? allItems : [];
     const availableItems = itemsList.filter(i => (i.is_available === 1 || i.is_available === true) && Number(i.stock_quantity ?? 50) > 0);
     const queriedNorm = normalize(queried);
+    const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasWholePhrase = (haystack, needle) => {
+      if (!haystack || !needle) return false;
+      return new RegExp(`(?:^|\\s)${escapeRx(needle)}(?:\\s|$)`, 'i').test(haystack);
+    };
 
-    // Try exact / substring / fuzzy match against ALL menu items (including out-of-stock)
-    let matchedItem = itemsList.find(i => {
-      const iNorm = normalize(i.name);
-      return iNorm === queriedNorm || (queriedNorm.length >= 4 && (iNorm.includes(queriedNorm) || queriedNorm.includes(iNorm)));
-    });
+    // 1. Strict exact or whole-word phrase match (prevents "latte" matching "Platter A")
+    let matchedItem = itemsList.find(i => normalize(i.name) === queriedNorm);
+    if (!matchedItem && queriedNorm.length >= 3) {
+      matchedItem = itemsList.find(i => {
+        const iNorm = normalize(i.name);
+        return hasWholePhrase(iNorm, queriedNorm) || hasWholePhrase(queriedNorm, iNorm);
+      });
+    }
 
+    // 2. High-confidence fuzzy match (only when token lengths are comparable, prevents latte->platter)
     if (!matchedItem && typeof findBestFuzzyMenuMatch === 'function') {
       const fuzzy = findBestFuzzyMenuMatch(queried, itemsList);
-      if (fuzzy && fuzzy.score >= 0.72) {
-        matchedItem = fuzzy.item;
+      if (fuzzy && fuzzy.score >= 0.82) {
+        const fNorm = normalize(fuzzy.item?.name || '');
+        const qTokens = queriedNorm.split(/\s+/).filter(Boolean);
+        const fTokens = fNorm.split(/\s+/).filter(Boolean);
+        const hasSharedStem = qTokens.some(qt => fTokens.some(ft => ft.startsWith(qt.slice(0, 3)) && Math.abs(ft.length - qt.length) <= 2));
+        if (hasSharedStem) {
+          matchedItem = fuzzy.item;
+        }
       }
     }
 
+    // Infer relevant category hint when item is not found (e.g. latte/coffee -> Drinks & Milktea, chicken -> Chicken Wings/Meals)
+    let inferredCategoryKeyword = null;
+    if (/\b(?:latte|espresso|cappuccino|americano|mocha|frappe|kape|coffee|milktea|milk\s*tea|tea|matcha|shake|smoothie|juice|soda|drink|inumin)\b/i.test(queriedNorm)) {
+      inferredCategoryKeyword = 'drink';
+    } else if (/\b(?:chicken|manok|wings|drumstick|nuggets)\b/i.test(queriedNorm)) {
+      inferredCategoryKeyword = 'chicken';
+    } else if (/\b(?:burger|sandwich|hotdog|slider)\b/i.test(queriedNorm)) {
+      inferredCategoryKeyword = 'burger';
+    } else if (/\b(?:pizza|flatbread|calzone)\b/i.test(queriedNorm)) {
+      inferredCategoryKeyword = 'pizza';
+    } else if (/\b(?:pasta|spaghetti|carbonara|lasagna|noodles|ramen)\b/i.test(queriedNorm)) {
+      inferredCategoryKeyword = 'pasta';
+    }
+
     const pickAlts = (categoryName) => {
-      const sameCat = categoryName
-        ? availableItems.filter(i => String(i.category_name || '').toLowerCase() === String(categoryName).toLowerCase() && (!matchedItem || i.id !== matchedItem.id))
-        : [];
-      const pool = sameCat.length >= 2 ? sameCat : availableItems.filter(i => !matchedItem || i.id !== matchedItem.id);
+      let pool = [];
+      if (categoryName) {
+        pool = availableItems.filter(i => String(i.category_name || '').toLowerCase() === String(categoryName).toLowerCase() && (!matchedItem || i.id !== matchedItem.id));
+      } else if (inferredCategoryKeyword) {
+        pool = availableItems.filter(i => String(i.category_name || '').toLowerCase().includes(inferredCategoryKeyword) || normalize(i.name).includes(inferredCategoryKeyword));
+      }
+      if (pool.length < 2) {
+        pool = availableItems.filter(i => !matchedItem || i.id !== matchedItem.id);
+      }
+      // Prefer coffee-like drinks first when customer asked for latte/coffee
+      if (inferredCategoryKeyword === 'drink') {
+        const coffeeFirst = [...pool].sort((a, b) => {
+          const aScore = /macchiato|signature|java|coffee|espresso/i.test(a.name) ? 0 : 1;
+          const bScore = /macchiato|signature|java|coffee|espresso/i.test(b.name) ? 0 : 1;
+          return aScore - bScore;
+        });
+        return coffeeFirst.slice(0, 3);
+      }
       return pool.slice(0, 3);
     };
 
@@ -3512,13 +3558,13 @@ async function checkLiveProductAvailability(rawText = '') {
           available: true,
           item: matchedItem,
           queriedProduct: queried,
-          reply: `Opo! Available po ang aming **${matchedItem.name}** (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
+          reply: `Opo! Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
         };
       }
 
       const alts = pickAlts(matchedItem.category_name);
       const altText = alts.length > 0
-        ? ` Sa halip, available po ngayon ang aming ${alts.map(a => `**${a.name}** (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}!`
+        ? ` Sa halip, available po ngayon ang aming ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}!`
         : '';
       return {
         found: true,
@@ -3526,14 +3572,16 @@ async function checkLiveProductAvailability(rawText = '') {
         item: matchedItem,
         queriedProduct: queried,
         alternatives: alts,
-        reply: `Paumanhin po, pero **hindi po available / out of stock** sa ngayon ang **${matchedItem.name}**.${altText} Alin po ang gusto ninyong subukan?`
+        reply: `Paumanhin po, pero hindi po available / out of stock sa ngayon ang ${matchedItem.name}.${altText} Alin po ang gusto ninyong subukan?`
       };
     }
 
-    // Item does NOT exist on Diner's Cafe menu at all (e.g., hollowblocks, chicken feet, ramen)
+    // Item does NOT exist on Diner's Cafe menu at all (e.g., hollowblocks, latte, chicken feet, ramen)
     const alts = pickAlts(null);
     const altText = alts.length > 0
-      ? ` Available po ngayon ang aming ${alts.map(a => `**${a.name}** (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`
+      ? (inferredCategoryKeyword === 'drink'
+        ? ` Sa halip, available po sa aming Drinks & Milktea ang ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`
+        : ` Available po ngayon ang aming ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`)
       : '';
     return {
       found: false,
@@ -3541,7 +3589,7 @@ async function checkLiveProductAvailability(rawText = '') {
       item: null,
       queriedProduct: queried,
       alternatives: alts,
-      reply: `Paumanhin po, pero **wala po kaming ${queried}** sa Diner's Cafe — nagse-serve po kami ng freshly prepared drinks, milktea, burgers, pasta, pizza, wings, at rice meals.${altText} Gusto niyo po bang tingnan ang buong menu?`
+      reply: `Paumanhin po, pero wala po kaming ${queried} sa Diner's Cafe — nagse-serve po kami ng freshly prepared drinks, milktea, burgers, pasta, pizza, wings, at rice meals.${altText} Gusto niyo po bang tingnan ang buong menu?`
     };
   } catch (err) {
     console.warn('[checkLiveProductAvailability Warning]', err.message);
@@ -3589,8 +3637,8 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '') {
     await saveSession(session);
     const hasCart = session.cart && session.cart.length > 0;
     const modeMsg = hasCart
-      ? `Copy po, naka-set na sa **${diningPick.dining_mode}**! ` + getCheckoutInfoPrompt(session)
-      : `Copy po sa **${diningPick.dining_mode}**! Eto po ang aming live menu para makapili kayo ng inyong order:`;
+      ? `Copy po, naka-set na sa ${diningPick.dining_mode}! ` + getCheckoutInfoPrompt(session)
+      : `Copy po sa ${diningPick.dining_mode}! Eto po ang aming live menu para makapili kayo ng inyong order:`;
     await sendTextMessage(psid, modeMsg);
     if (!hasCart) await sendFullMenu(psid, session);
     return {
