@@ -1,0 +1,153 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const testDbPath = path.join(__dirname, 'test_chatbot_availability.sqlite');
+if (fs.existsSync(testDbPath)) {
+  try { fs.unlinkSync(testDbPath); } catch (_) {}
+}
+process.env.DB_FORCE_SQLITE = '1';
+process.env.SQLITE_PATH = testDbPath;
+process.env.NODE_ENV = 'test';
+
+const db = require('../database/db');
+const nlpEngine = require('../src/services/nlpEngine');
+const messengerService = require('../src/services/messengerService');
+const { getSession } = require('../src/services/sessionManager');
+const systemSettingsService = require('../src/services/systemSettingsService');
+const storeSettingsService = require('../src/services/storeSettingsService');
+
+const sentMessages = [];
+messengerService.callSendAPI = async (psid, messagePayload) => {
+  sentMessages.push({ psid: String(psid), messagePayload });
+  return { recipient_id: String(psid), message_id: `mid.avail.${Date.now()}` };
+};
+
+function clearSent() {
+  sentMessages.length = 0;
+}
+
+test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Store Config Suite', async (t) => {
+  await db.initDatabase();
+
+  await t.test('1. Non-cafe & non-menu items ("May hollowblocks po kayo?", "May chicken feet po kayo?") explicitly inform customer item is unavailable', async () => {
+    const psid = 'TEST_AVAIL_NONMENU_1';
+    const session = await getSession(psid);
+
+    const hollow = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'May hollowblocks po kayo?');
+    assert.strictEqual(hollow.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(hollow.replyLog, /wala po kaming hollowblocks/i);
+    assert.doesNotMatch(hollow.replyLog, /Nandito po ako upang tulungan/i);
+
+    const hallow = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'May hallow blocks po kayo?');
+    assert.strictEqual(hallow.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(hallow.replyLog, /wala po kaming hallow blocks/i);
+
+    const feet = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'May chicken feet po kayo?');
+    assert.strictEqual(feet.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(feet.replyLog, /wala po kaming chicken feet/i);
+  });
+
+  await t.test('2. Out-of-stock real menu item explicitly states out of stock & offers real available alternatives; available item confirms price', async () => {
+    const [items] = await db.query(`SELECT id, name, price FROM menu_items WHERE is_available = 1 LIMIT 2`);
+    assert.ok(items.length >= 2);
+    const oosItem = items[0];
+    const availItem = items[1];
+
+    // Mark first item out of stock
+    await db.query(`UPDATE menu_items SET is_available = 0, stock_quantity = 0 WHERE id = ?`, [oosItem.id]);
+
+    const psid = 'TEST_AVAIL_OOS_1';
+    const session = await getSession(psid);
+
+    const oosRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, `Available pa ba ang ${oosItem.name}?`);
+    assert.strictEqual(oosRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(oosRes.replyLog, /hindi po available \/ out of stock/i);
+    assert.ok(oosRes.replyLog.includes(oosItem.name));
+
+    const availRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, `Available pa ba ang ${availItem.name}?`);
+    assert.strictEqual(availRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(availRes.replyLog, /Opo! Available po/i);
+    assert.ok(availRes.replyLog.includes(availItem.name));
+
+    // Restore item
+    await db.query(`UPDATE menu_items SET is_available = 1, stock_quantity = 50 WHERE id = ?`, [oosItem.id]);
+  });
+
+  await t.test('3. "Patingin ako ng menu nyo" and "patingin nga ng menu nyo" dispatch REAL live menu instead of fake hardcoded bestsellers', async () => {
+    clearSent();
+    const psid = 'TEST_MENU_REAL_1';
+    const session = await getSession(psid);
+
+    const res1 = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Patingin ako ng menu nyo');
+    assert.strictEqual(res1.intent, 'BROWSE_MENU');
+    const allTexts = sentMessages.map(m => m.messagePayload?.text || '').join('\n');
+    assert.doesNotMatch(allTexts, /Beef Tapa|Crispy Chicken/i, 'Must NEVER send stale hardcoded bestseller blurb');
+    assert.match(allTexts, /₱/, 'Must send actual live menu with PHP prices');
+
+    clearSent();
+    const res2 = await nlpEngine.handleTextInput(psid, session, 'patingin nga ng menu nyo');
+    assert.strictEqual(res2.intent, 'BROWSE_MENU');
+  });
+
+  await t.test('4. "Dine in po" sets dining_mode to Dine In cleanly instead of generic greeting', async () => {
+    clearSent();
+    const psid = 'TEST_DINEIN_PO_1';
+    const session = await getSession(psid);
+    session.cart = [];
+
+    const res = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Dine in po');
+    assert.strictEqual(session.dining_mode, 'Dine In');
+    assert.strictEqual(res.intent, 'DINING_MODE_DINE_IN');
+    assert.match(res.replyLog, /Dine In/i);
+  });
+
+  await t.test('5. "Hindi kayo open?" uses LIVE client-configured operating hours & address (never hardcoded 8:00 AM or Bulacan)', async () => {
+    await storeSettingsService.updateStoreSettings({
+      store_name: "Diner's Cafe Tondo",
+      store_address: "Diner's Cafe, Tondo, Manila",
+      max_delivery_radius_km: 3.0
+    });
+    await systemSettingsService.updateSystemSettings({
+      store_status: 'CLOSED',
+      store_open_time: '09:00:00',
+      store_close_time: '21:00:00',
+      is_manual_override: 1
+    });
+
+    const psid = 'TEST_LIVE_HOURS_1';
+    const session = await getSession(psid);
+
+    const closedReply = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Hindi kayo open?');
+    assert.match(closedReply.replyLog, /sarado/i);
+    assert.match(closedReply.replyLog, /9:00 AM/i);
+    assert.match(closedReply.replyLog, /9:00 PM/i);
+    assert.match(closedReply.replyLog, /Tondo, Manila/i);
+    assert.doesNotMatch(closedReply.replyLog, /8:00 AM|San Jose Del Monte|Bulacan/i);
+
+    // Now test off-hours store-closed guard via full handleMessageEvent
+    const offHoursHollow = await nlpEngine.handleMessageEvent(psid, 'Meron kayong hallowblocks', null);
+    assert.strictEqual(offHoursHollow.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(offHoursHollow.replyLog, /wala po kaming hallowblocks/i);
+    assert.match(offHoursHollow.replyLog, /9:00 AM/i);
+
+    // Flip live client config to OPEN and verify instant reflection
+    await systemSettingsService.updateSystemSettings({
+      store_status: 'OPEN',
+      store_open_time: '10:00:00',
+      store_close_time: '22:00:00',
+      is_manual_override: 1
+    });
+    const openReply = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Open po ba kayo?');
+    assert.match(openReply.replyLog, /bukas po/i);
+    assert.match(openReply.replyLog, /10:00 AM/i);
+    assert.match(openReply.replyLog, /10:00 PM/i);
+  });
+
+  t.after(() => {
+    if (fs.existsSync(testDbPath)) {
+      try { fs.unlinkSync(testDbPath); } catch (_) {}
+    }
+  });
+});

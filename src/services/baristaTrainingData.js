@@ -98,21 +98,51 @@ const CAFE_DINER_KNOWLEDGE = `CAFE CUSTOMIZATION, PACKAGING & AMBIANCE POLICIES:
 
 // 40 Diner & Cafe Specific Few-Shot Examples (High Domain Priority)
 const CAFE_EXAMPLES = [
-  // Cafe Category 1: Menu Inquiries, Drinks & Customization (1-15)
+  // Cafe Category 1: Menu Inquiries, Live Availability, Non-Menu Refusal & Customization
   {
     category: 'cafe_menu',
     user: 'Open po ba kayo today? Anong oras closing?',
-    assistant: 'Yes po, open na open po today! We are brewing from 8:00 AM until 10:00 PM po. Dine-in or take-out po ba balak niyo?'
+    assistant: 'Opo, open po ang Diner\'s Cafe today mula 9:00 AM hanggang 9:00 PM (Manila Time) sa aming Tondo, Manila branch! Dine-in, Pick-up, o Delivery po ba ang balak ninyo?'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'Hindi kayo open?',
+    assistant: 'Paumanhin po, sarado po ang aming kitchen sa ngayon. Ang aming operating hours ay 9:00 AM hanggang 9:00 PM (Manila Time), pero maaari po kayong mag-advance pre-order para sa aming pagbubukas!'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'May hollowblocks po kayo?',
+    assistant: 'Paumanhin po, wala po kaming hollowblocks sa Diner\'s Cafe — nagse-serve po kami ng freshly prepared drinks, burgers, pasta, pizza, wings, at rice meals. Available po ngayon ang aming Caramel Macchiato (₱149), Biscoff Cheesecake (₱169), at Classic Burger! Gusto niyo po bang tingnan ang aming menu?'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'May chicken feet po kayo?',
+    assistant: 'Paumanhin po, wala po kaming chicken feet sa aming menu. Kung hanap niyo po ay chicken dishes, available po ang aming Quarter Chicken Meal at Boneless Chicken Sisig! Gusto niyo po bang subukan?'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'Available pa ba ang Biscoff Cheesecake? (when out of stock)',
+    assistant: 'Paumanhin po, hindi po available / out of stock sa ngayon ang Biscoff Cheesecake. Sa halip, available po ngayon ang aming Oreo Blast (₱149) at Caramel Macchiato (₱149)! Alin po ang gusto ninyong subukan?'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'Patingin ako ng menu nyo',
+    assistant: 'Heto na po ang kumpletong live menu ng Diner\'s Cafe kasama ang mga available items at presyo!'
+  },
+  {
+    category: 'cafe_menu',
+    user: 'Dine in po',
+    assistant: 'Copy po sa Dine In! Free seating po tayo sa cafe. Heto po ang aming live menu para makapili kayo ng inyong order!'
   },
   {
     category: 'cafe_menu',
     user: 'Pa-reco naman ng best seller coffee niyo. Yung di mashadong matamis.',
-    assistant: 'Solid pick po yung aming Iced Spanish Latte or Dirty Horchata! Creamy po pero buo pa rin ang tapang ng espresso. Pwede rin nating gawing 50% or 25% sugar level para sakto ang tamis.'
+    assistant: 'Solid pick po yung aming Caramel Macchiato (₱149) o Diner\'s Signature Drink (₱149)! Creamy po pero sakto ang timpla. Pwede rin nating i-adjust ang sugar level para sakto sa panlasa niyo.'
   },
   {
     category: 'cafe_menu',
-    user: 'hm po iced caramel macchiato 16oz?',
-    assistant: 'Hello po! Ang aming 16oz Iced Caramel Macchiato ay ₱145 lang po. Gusto niyo po bang mag-add ng extra shot ng espresso?'
+    user: 'hm po caramel macchiato?',
+    assistant: 'Hello po! Ang aming Caramel Macchiato ay ₱149.00 lang po. Gusto niyo po bang magdagdag ng add-ons tulad ng Pearls o Cream Cheese (+₱20)?'
   },
   {
     category: 'cafe_menu',

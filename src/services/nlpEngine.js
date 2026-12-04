@@ -2530,6 +2530,48 @@ async function handleMessageEventUnlocked(psid, incomingText = '', payload = nul
           if (aiTurn) return aiTurn;
         }
 
+        // Deterministic smart off-hours handlers (always grounded in live DB & live Client Settings)
+        if (text) {
+          const closedNorm = normalize(text);
+          if (isExplicitFullMenuRequest(text, closedNorm)) {
+            const preMenuNote = `Sarado po ang aming kitchen sa ngayon (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time), pero maaari po kayong mag-browse ng ating live menu para sa advance pre-order:`;
+            await sendTextMessage(psid, preMenuNote);
+            await sendFullMenu(psid, session);
+            return { intent: 'BROWSE_MENU_CLOSED', confidence: 1.0, replyLog: preMenuNote };
+          }
+
+          const availCheck = await checkLiveProductAvailability(text);
+          if (availCheck) {
+            const combinedReply = `${availCheck.reply}\n\nℹ️ Paalala po: Sarado po ang aming kitchen ngayong oras na ito (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time), pero maaari po kayong mag-advance pre-order para sa aming susunod na opening.`;
+            await sendQuickReplies(psid, combinedReply, [
+              { title: '📋 Tingnan ang Menu', payload: 'MENU_HOME' },
+              { title: '⏰ Mag Pre-Order', payload: 'ACTION_PREORDER' }
+            ]);
+            return { intent: 'PRODUCT_AVAILABILITY_INQUIRY', confidence: 1.0, replyLog: combinedReply };
+          }
+
+          if (/(?:hindi\s*(?:ba\s*)?kayo\s*open|open\s*(?:po\s*)?ba|bukas\s*(?:po\s*)?ba|sarado\s*(?:po\s*)?ba|anong\s*oras|operating\s*hours|hours|location|saan\s*kayo)/i.test(closedNorm)) {
+            const liveStore = await storeSettingsService.getStoreSettings();
+            const hoursReply = buildLiveStoreHoursReply(storeSchedule, liveStore);
+            await sendQuickReplies(psid, hoursReply, [
+              { title: '📋 Tingnan ang Menu', payload: 'MENU_HOME' },
+              { title: '⏰ Mag Pre-Order', payload: 'ACTION_PREORDER' }
+            ]);
+            return { intent: 'STORE_INFO', confidence: 1.0, replyLog: hoursReply };
+          }
+
+          const diningModePick = parsePoliteDiningModeSelection(text, closedNorm);
+          if (diningModePick) {
+            session.dining_mode = diningModePick.dining_mode;
+            session.orderType = diningModePick.orderType;
+            await saveSession(session);
+            const modeClosedMsg = `Noted po sa **${diningModePick.dining_mode}**! Paalala lamang po na sarado po ang aming kitchen sa ngayon (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time). Maaari na po kayong pumili sa aming menu para i-schedule ang inyong advance pre-order sa aming pagbubukas (${storeSchedule.openTimeFormatted}):`;
+            await sendTextMessage(psid, modeClosedMsg);
+            await sendFullMenu(psid, session);
+            return { intent: `DINING_MODE_${diningModePick.orderType.toUpperCase()}`, confidence: 1.0, replyLog: modeClosedMsg };
+          }
+        }
+
         console.log(`🛡️ [SYSTEM GUARD TRIGGERED] STORE_CLOSED_NOTICE: Kitchen is currently closed (${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted})`);
         const closedNotice = `Magandang araw po! Sarado na po ang aming kitchen ngayong oras na ito. Ang operating hours po ng Diner's Cafe ay ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} (Manila Time). Nais niyo po ba mag pre-order para sa aming susunod na opening, o mag-iwan ng mensahe para sa aming staff?`;
         await sendTextMessage(psid, closedNotice);
@@ -3337,10 +3379,180 @@ async function resolveDeliveryAddressAndFare(psid, session, addressStr, landmark
 }
 
 /**
+ * Detect explicit full-menu requests including natural Tagalog/Taglish variants
+ * such as "Patingin ako ng menu nyo", "patingin nga ng menu nyo", "ano tinda niyo".
+ */
+function isExplicitFullMenuRequest(rawText = '', normText = '') {
+  const raw = String(rawText || '').trim();
+  const norm = normText || normalize(raw);
+  if (!norm) return false;
+  if (/\b(?:cancel|remove|delete|alisin|tanggalin)\b/i.test(norm)) return false;
+  if (/\b(?:picture|photo|pic|pics|itsura|hitsura)\b/i.test(norm) && !/\bmenu\b/i.test(norm)) return false;
+
+  if (['menu', 'order', 'browse', 'show menu', 'show me the menu', 'what do you have', 'what s available', 'menu please', 'full menu', 'menu list', 'menu po'].includes(norm)) {
+    return true;
+  }
+  if (/\b(?:patingin|tingin|pakita|pahingi|show|view|send)\s+(?:nga\s+|ako\s+|po\s+|muna\s+|naman\s+|ko\s+|me\s+)*(?:ng\s+|ang\s+|the\s+|your\s+|inyong\s+|niyong\s+)*menu(?:\s+(?:nyo|niyo|ninyo|po|please|pls))?\b/i.test(raw)) {
+    return true;
+  }
+  if (/\b(?:ano\s*(?:pong\s*)?tinda\s*(?:nyo|niyo|ninyo)|anong\s*tinda\s*(?:nyo|niyo|ninyo)|drinks\s*list|list\s*of\s*drinks|food\s*list|menu\s*please|menu\s*nyo|menu\s*niyo)\b/i.test(raw)) {
+    return true;
+  }
+  if (/\b(?:menu|catalog|listahan)\b/i.test(norm) && !/\b(?:pwede|maaari|puwede|pakyawin|bulk|lahat\s+ng)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parse polite standalone dining mode selections ("Dine in po", "Take out po", "Delivery po").
+ */
+function parsePoliteDiningModeSelection(rawText = '', normText = '') {
+  const norm = normText || normalize(rawText);
+  if (!norm) return null;
+  const cleaned = norm.replace(/\b(?:po|lang|muna|na\s+lang|sana|please|pls)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(?:dine[\s-]*in|sa\s*loob|table)$/i.test(cleaned)) {
+    return { dining_mode: 'Dine In', orderType: 'dine_in' };
+  }
+  if (/^(?:take[\s-]*out|takeout|pick[\s-]*up|pickup|daanan)$/i.test(cleaned)) {
+    return { dining_mode: 'Pick-up', orderType: 'pickup' };
+  }
+  if (/^(?:delivery|deliver|padeliver|pa[\s-]*deliver)$/i.test(cleaned)) {
+    return { dining_mode: 'Delivery', orderType: 'delivery' };
+  }
+  return null;
+}
+
+/**
+ * Build live, client-configured Store Status, Operating Hours & Location reply.
+ * Strictly reads from systemSettingsService & storeSettingsService (never hardcoded).
+ */
+function buildLiveStoreHoursReply(storeSchedule, storeSettings) {
+  const storeName = (storeSettings && storeSettings.store_name) || "Diner's Cafe";
+  const storeAddress = (storeSettings && storeSettings.store_address) || "Diner's Cafe, Tondo, Manila";
+  const maxRadius = Number((storeSettings && storeSettings.max_delivery_radius_km) || 3.0);
+  const openFmt = (storeSchedule && storeSchedule.openTimeFormatted) || '09:00 AM';
+  const closeFmt = (storeSchedule && storeSchedule.closeTimeFormatted) || '09:00 PM';
+  const isOpen = Boolean(storeSchedule && storeSchedule.isOpen);
+
+  if (!isOpen) {
+    return `Paumanhin po, **sarado po ang ${storeName} ngayon**. Ang aming operating hours ay **${openFmt} - ${closeFmt}** (Manila Time), at matatagpuan po kami sa **${storeAddress}** (store delivery hanggang ${maxRadius} km radius). Maaari po kayong mag-browse ng menu o mag-advance pre-order para sa aming pagbubukas!`;
+  }
+  return `Opo, **bukas po ang ${storeName} ngayon**! Ang aming operating hours ay **${openFmt} - ${closeFmt}** (Manila Time), at matatagpuan po kami sa **${storeAddress}** (store delivery hanggang ${maxRadius} km radius). Pwede po kayong mag-order for Dine-in, Pick-up, o Delivery!`;
+}
+
+/**
+ * Check LIVE product availability against the database when a customer asks:
+ * e.g. "May hollowblocks po kayo?", "May chicken feet po kayo?", "Available pa ba ang Biscoff Cheesecake?"
+ * Returns a grounded response if it is a product availability inquiry, or null otherwise.
+ */
+async function checkLiveProductAvailability(rawText = '') {
+  const raw = String(rawText || '').trim();
+  if (!raw) return null;
+
+  const isAvailQuestion = /\b(?:may|meron(?:\s*ba)?|mayroon|available\s*(?:pa\s*)?ba|do\s*you\s*(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba|tinda\s*(?:po\s*)?ba|may\s*tinda)\b/i.test(raw);
+  if (!isAvailQuestion) return null;
+
+  // Exclude non-product operational/policy questions
+  const norm = normalize(raw);
+  if (/\b(?:menu|gcash|cash|xendit|payment|bayad|delivery|deliver|pickup|pick\s*up|dine\s*in|wifi|parking|discount|senior|pwd|promo|add[\s-]*ons?|addons?|toppings?|open|bukas|sarado|rider|order|cart|track|cancel|refund|change|sukli|resibo|receipt|staff|agent|tao)\b/i.test(norm)) {
+    return null;
+  }
+
+  // Extract the queried product name cleanly
+  let queried = raw
+    .replace(/[?!.,]+/g, ' ')
+    .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
+    .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!queried || queried.length < 2) return null;
+
+  try {
+    const [allItems] = await db.query(
+      `SELECT m.id, m.name, m.price, m.is_available, COALESCE(m.stock_quantity, 50) AS stock_quantity,
+              COALESCE(c.name, m.category, 'Cafe') AS category_name
+       FROM menu_items m
+       LEFT JOIN categories c ON m.category_id = c.id
+       WHERE COALESCE(m.is_deleted, 0) = 0
+       ORDER BY m.is_available DESC, m.id ASC`
+    );
+
+    const itemsList = Array.isArray(allItems) ? allItems : [];
+    const availableItems = itemsList.filter(i => (i.is_available === 1 || i.is_available === true) && Number(i.stock_quantity ?? 50) > 0);
+    const queriedNorm = normalize(queried);
+
+    // Try exact / substring / fuzzy match against ALL menu items (including out-of-stock)
+    let matchedItem = itemsList.find(i => {
+      const iNorm = normalize(i.name);
+      return iNorm === queriedNorm || (queriedNorm.length >= 4 && (iNorm.includes(queriedNorm) || queriedNorm.includes(iNorm)));
+    });
+
+    if (!matchedItem && typeof findBestFuzzyMenuMatch === 'function') {
+      const fuzzy = findBestFuzzyMenuMatch(queried, itemsList);
+      if (fuzzy && fuzzy.score >= 0.72) {
+        matchedItem = fuzzy.item;
+      }
+    }
+
+    const pickAlts = (categoryName) => {
+      const sameCat = categoryName
+        ? availableItems.filter(i => String(i.category_name || '').toLowerCase() === String(categoryName).toLowerCase() && (!matchedItem || i.id !== matchedItem.id))
+        : [];
+      const pool = sameCat.length >= 2 ? sameCat : availableItems.filter(i => !matchedItem || i.id !== matchedItem.id);
+      return pool.slice(0, 3);
+    };
+
+    if (matchedItem) {
+      const isAvail = (matchedItem.is_available === 1 || matchedItem.is_available === true) && Number(matchedItem.stock_quantity ?? 50) > 0;
+      if (isAvail) {
+        return {
+          found: true,
+          available: true,
+          item: matchedItem,
+          queriedProduct: queried,
+          reply: `Opo! Available po ang aming **${matchedItem.name}** (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
+        };
+      }
+
+      const alts = pickAlts(matchedItem.category_name);
+      const altText = alts.length > 0
+        ? ` Sa halip, available po ngayon ang aming ${alts.map(a => `**${a.name}** (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}!`
+        : '';
+      return {
+        found: true,
+        available: false,
+        item: matchedItem,
+        queriedProduct: queried,
+        alternatives: alts,
+        reply: `Paumanhin po, pero **hindi po available / out of stock** sa ngayon ang **${matchedItem.name}**.${altText} Alin po ang gusto ninyong subukan?`
+      };
+    }
+
+    // Item does NOT exist on Diner's Cafe menu at all (e.g., hollowblocks, chicken feet, ramen)
+    const alts = pickAlts(null);
+    const altText = alts.length > 0
+      ? ` Available po ngayon ang aming ${alts.map(a => `**${a.name}** (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`
+      : '';
+    return {
+      found: false,
+      available: false,
+      item: null,
+      queriedProduct: queried,
+      alternatives: alts,
+      reply: `Paumanhin po, pero **wala po kaming ${queried}** sa Diner's Cafe — nagse-serve po kami ng freshly prepared drinks, milktea, burgers, pasta, pizza, wings, at rice meals.${altText} Gusto niyo po bang tingnan ang buong menu?`
+    };
+  } catch (err) {
+    console.warn('[checkLiveProductAvailability Warning]', err.message);
+    return null;
+  }
+}
+
+/**
  * ☕ Emergency Barista Safety Net
- * Polished, contextual fallback when LLM API experiences temporary outage or timeout.
- * Replaces rigid regex errors and robotic "hindi ko po lubos na naintindihan" responses
- * with warm, polite, and helpful cafe assistance.
+ * Grounded, live-DB & live-settings fallback when LLM API experiences temporary outage or timeout.
+ * Never returns stale hardcoded store hours/addresses or fake menu items.
  */
 async function handleEmergencyBaristaFallback(psid, session, rawText = '') {
   if (session && session.cart && session.cart.length > 0 && isRemovalIntent(rawText) && !/\b(?:pa-?order|pabili|order\b|add\b)\b/i.test(rawText)) {
@@ -3354,25 +3566,88 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '') {
     { title: '🛒 Tingnan ang Cart', payload: 'VIEW_CART' }
   ];
 
-  // 1. Payment / GCash inquiry
-  if (/(?:gcash|bayad|babayaran|payment|mode\s*of\s*payment|mop|online\s*payment|cash|cod)/i.test(norm)) {
-    replyText = 'Opo! Tumatanggap po kami ng GCash at Cash on Delivery (COD) o Cash upon pickup sa Diner\'s Cafe. Kapag nag-order po kayo, maaari po kayong magbayad via direct GCash transfer o secure online payment link. Ano po ang nais ninyong orderin mula sa ating menu?';
+  // 0a. Explicit Full Menu Request ("Patingin ako ng menu nyo", "patingin nga ng menu nyo", "menu")
+  if (isExplicitFullMenuRequest(rawText, norm)) {
+    await sendFullMenu(psid, session);
+    await saveSession(session);
+    return {
+      intent: 'BROWSE_MENU',
+      confidence: 1.0,
+      replyLog: 'Sent live full menu',
+      aiAction: 'VIEW_MENU'
+    };
   }
-  // 2. Menu / Recommendation / Best Seller inquiry
-  else if (/(?:menu|bestseller|best\s*seller|rekomenda|recommend|masarap|kape|coffee|food|pagkain|inumin|drinks?)/i.test(norm)) {
-    replyText = 'Subukan po ninyo ang aming mga bestsellers tulad ng Spanish Latte, Caramel Macchiato, Beef Tapa, at Crispy Chicken! Maaari po ninyong tingnan ang kumpletong menu o sabihin lang po rito ang inyong order.';
+
+  // 0b. Polite Dining Mode Selection ("Dine in po", "Take out po", "Delivery po")
+  const diningPick = parsePoliteDiningModeSelection(rawText, norm);
+  if (diningPick) {
+    session.dining_mode = diningPick.dining_mode;
+    session.orderType = diningPick.orderType;
+    if (!session.state || session.state === 'IDLE' || session.state === 'AWAITING_DINING_MODE') {
+      session.state = 'ORDERING';
+    }
+    await saveSession(session);
+    const hasCart = session.cart && session.cart.length > 0;
+    const modeMsg = hasCart
+      ? `Copy po, naka-set na sa **${diningPick.dining_mode}**! ` + getCheckoutInfoPrompt(session)
+      : `Copy po sa **${diningPick.dining_mode}**! Eto po ang aming live menu para makapili kayo ng inyong order:`;
+    await sendTextMessage(psid, modeMsg);
+    if (!hasCart) await sendFullMenu(psid, session);
+    return {
+      intent: `DINING_MODE_${diningPick.orderType.toUpperCase()}`,
+      confidence: 1.0,
+      replyLog: modeMsg,
+      aiAction: 'SET_DETAILS'
+    };
   }
-  // 3. Store Hours / Location / Contact inquiry
-  else if (/(?:saan|location|address|pwesto|oras|bukas|open|hours|contact|number|telepono)/i.test(norm)) {
-    replyText = 'Bukas po ang Diner\'s Cafe araw-araw mula 8:00 AM hanggang 9:00 PM. Matatagpuan po kami sa San Jose Del Monte, Bulacan. Pwede po kayong mag-order for Dine-in, Takeout, o Delivery!';
+
+  // 0c. Live Product Availability / Non-Menu Item Check ("May hollowblocks po kayo?", "May chicken feet po kayo?", "Available pa ba...")
+  const availCheck = await checkLiveProductAvailability(rawText);
+  if (availCheck) {
+    await sendQuickReplies(psid, availCheck.reply, quickReplies);
+    await saveSession(session);
+    return {
+      intent: 'PRODUCT_AVAILABILITY_INQUIRY',
+      confidence: 0.98,
+      replyLog: availCheck.reply,
+      aiAction: 'NONE'
+    };
+  }
+
+  // 1. Payment / GCash / Xendit inquiry
+  if (/(?:gcash|xendit|bayad|babayaran|payment|mode\s*of\s*payment|mop|online\s*payment|cash|cod)/i.test(norm)) {
+    replyText = 'Opo! Tumatanggap po kami ng Cash (COD / Pickup), Personal GCash, at Xendit Online Payment (Cards, Maya, GCash, Online Banking) sa Diner\'s Cafe. Ano po ang nais ninyong orderin mula sa ating menu?';
+  }
+  // 2. Store Hours / Open-Closed Status / Location / Contact inquiry (100% live client settings)
+  else if (/(?:saan|location|address|pwesto|oras|bukas|open|sarado|closed|hours|contact|number|telepono)/i.test(norm)) {
+    try { await systemSettingsService.getSystemSettings(); } catch (_) {}
+    const storeSchedule = systemSettingsService.isStoreOpen();
+    const storeSettings = await storeSettingsService.getStoreSettings();
+    replyText = buildLiveStoreHoursReply(storeSchedule, storeSettings);
+  }
+  // 3. Bestseller / Recommendation inquiry (100% live available DB items)
+  else if (/(?:bestseller|best\s*seller|rekomenda|recommend|masarap|kape|coffee|food|pagkain|inumin|drinks?)/i.test(norm)) {
+    let featuredNames = ['Caramel Macchiato', 'Biscoff Cheesecake', 'Classic Burger', 'BBQ Ribs'];
+    try {
+      const wantsDrink = /(?:kape|coffee|inumin|drinks?|milktea|latte)/i.test(norm);
+      const [rows] = await db.query(
+        wantsDrink
+          ? `SELECT m.name, m.price FROM menu_items m LEFT JOIN categories c ON m.category_id = c.id WHERE m.is_available = 1 AND COALESCE(m.stock_quantity, 50) > 0 AND COALESCE(m.is_deleted, 0) = 0 AND LOWER(COALESCE(c.name, m.category, '')) LIKE '%drink%' ORDER BY m.id ASC LIMIT 4`
+          : `SELECT name, price FROM menu_items WHERE is_available = 1 AND COALESCE(stock_quantity, 50) > 0 AND COALESCE(is_deleted, 0) = 0 ORDER BY is_featured DESC, id ASC LIMIT 4`
+      );
+      if (rows && rows.length > 0) {
+        featuredNames = rows.map(r => `${r.name} (₱${Number(r.price || 0).toFixed(0)})`);
+      }
+    } catch (_) {}
+    replyText = `Subukan po ninyo ang aming mga available bestsellers tulad ng ${featuredNames.join(', ')}! Maaari po ninyong i-type ang "Menu" para makita ang kumpletong listahan o sabihin lang po rito ang inyong order.`;
   }
   // 4. Order placement / Want to order
   else if (/(?:order|pabili|pa-order|paorder|gusto\s*ko|kuha\s*ako|padala)/i.test(norm)) {
-    replyText = 'Sige po! Pakisabi lamang po ang pangalan ng item at dami (halimbawa: "1 Spanish Latte at 1 Beef Tapa") o i-click po ang "Tingnan ang Menu" sa ibaba para makapili.';
+    replyText = 'Sige po! Pakisabi lamang po ang pangalan ng item at dami (halimbawa: "1 Caramel Macchiato at 1 Classic Burger") o i-click po ang "Tingnan ang Menu" sa ibaba para makapili.';
   }
   // 5. Default Warm Barista Response
   else {
-    replyText = 'Magandang araw po! Nandito po ako upang tulungan kayo sa inyong pag-order sa Diner\'s Cafe. Maaari po kayong magtanong tungkol sa ating menu, paraan ng pagbabayad (tulad ng GCash o Cash), o sabihin nang direkta ang inyong order.';
+    replyText = 'Magandang araw po! Nandito po ako upang tulungan kayo sa inyong pag-order sa Diner\'s Cafe. Maaari po kayong magtanong tungkol sa ating menu, paraan ng pagbabayad (tulad ng GCash, Xendit, o Cash), o sabihin nang direkta ang inyong order.';
   }
 
   await sendQuickReplies(psid, replyText, quickReplies);
@@ -5389,13 +5664,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
 
   // 4d. Shortcut words & Full Menu inquiries (Requirement 1)
   const isQuestionOrBulkInquiry = /\b(?:pwede|maaari|puwede|orderin|lahat|bilhin|pakyawin|bulk|lahat\s+ng)\b/i.test(norm) || norm.includes('?');
-  if (
-    !isQuestionOrBulkInquiry && (
-      ['menu', 'order', 'browse', 'show menu', 'show me the menu', 'what do you have', 'what s available', 'menu please', 'full menu', 'menu list', 'menu po'].includes(norm) ||
-      /\b(?:patingin\s*(?:ng)?\s*menu|tingin\s*(?:ng)?\s*menu|menu\s*please|ano\s*pong\s*tinda\s*niyo|anong\s*tinda\s*niyo|drinks\s*list|list\s*of\s*drinks|food\s*list|pahingi\s*ng\s*menu|pakita\s*ng\s*menu)\b/i.test(rawText) ||
-      (/\b(?:menu|catalog|tinda|listahan)\b/i.test(norm) && !/\b(?:cancel|remove|delete|alisin|tanggalin)\b/i.test(norm))
-    )
-  ) {
+  if (!isQuestionOrBulkInquiry && isExplicitFullMenuRequest(rawText, norm)) {
     await sendFullMenu(psid, session);
     return { intent: 'BROWSE_MENU', confidence: 1.0 };
   }
@@ -5426,7 +5695,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
 
   // Stage 1: Dining Mode selection or change of mind
   const isExplicitModeSwitch = /\b(?:change\s+to\s+(?:deliver(?:y)?|dine[\s-]*in|pick[\s-]*up|take[\s-]*out)|palitan\s+sa\s+(?:delivery|dine[\s-]*in|pick[\s-]*up)|gawin\s+mong\s+(?:delivery|dine[\s-]*in|pick[\s-]*up))\b/i.test(norm) ||
-    /^(?:dine[\s-]*in|sa\s*loob|table|take[\s-]*out|takeout|pick[\s-]*up|pickup|daanan|delivery|deliver|padeliver|pa-deliver)$/i.test(norm);
+    Boolean(parsePoliteDiningModeSelection(rawText, norm));
 
   if (isExplicitModeSwitch || (!session.dining_mode && !session.orderType)) {
     const hasExplicitMode = /\b(?:dine[\s-]*in|sa\s*loob|table|pick[\s-]*up|pickup|take[\s-]*out|takeout)\b/i.test(norm);
@@ -9210,5 +9479,9 @@ module.exports = {
   getMissingCheckoutFields,
   isInvalidDiscountIdClaim,
   isLikelyAddress,
-  handleEmergencyBaristaFallback
+  handleEmergencyBaristaFallback,
+  checkLiveProductAvailability,
+  isExplicitFullMenuRequest,
+  parsePoliteDiningModeSelection,
+  buildLiveStoreHoursReply
 };

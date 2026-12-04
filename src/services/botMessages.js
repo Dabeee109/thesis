@@ -335,13 +335,13 @@ const botMessages = {
   }),
 
   outOfScope: () => ({
-    text: "I can only help with orders at Diner's Cafe.",
+    text: "Paumanhin po, pang-food & drinks orders lamang po sa Diner's Cafe ang aming serbisyo. Maaari po ninyong tingnan ang aming live menu para makapili ng mga available na inumin at pagkain!",
     quickReplies: [
       { title: '☕ Menu', payload: 'MENU_HOME' }
     ]
   }),
 
-  agent: (phone = '+63 917 111 2222', hours = '7:00 AM - 10:00 PM') => ({
+  agent: (phone = '+63 917 111 2222', hours = '9:00 AM - 9:00 PM') => ({
     text: `Call us at ${phone}. We're open ${hours}.`,
     quickReplies: [
       { title: '☕ Menu', payload: 'MENU_HOME' }
