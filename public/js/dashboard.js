@@ -462,6 +462,98 @@ async function loadKPIs() {
 // ----------------------------------------------------------------------------
 // 2. Orders & Kanban Management
 // ----------------------------------------------------------------------------
+let currentOrderSubTab = 'active';
+
+function normalizeOrderKanbanStatus(order) {
+  let status = (order?.status || 'pending').toLowerCase();
+  if (status === 'paid' || status === 'new' || status === 'unpaid' || status === 'pending_admin_quote' || status === 'pending_approval') {
+    return 'pending';
+  }
+  if (status === 'cancellation_requested') {
+    return 'preparing';
+  }
+  return status;
+}
+
+function getFilteredOrdersForCurrentView(orders) {
+  const list = Array.isArray(orders) ? orders : [];
+  if (currentOrderSubTab === 'completed') {
+    return list.filter(o => normalizeOrderKanbanStatus(o) === 'delivered');
+  }
+  if (currentOrderSubTab === 'cancelled') {
+    return list.filter(o => normalizeOrderKanbanStatus(o) === 'cancelled');
+  }
+
+  const statusFilter = (document.getElementById('order-filter-status')?.value || '').toLowerCase();
+  const activeStatuses = ['pending', 'preparing', 'dispatched'];
+  return list.filter(o => {
+    const st = normalizeOrderKanbanStatus(o);
+    if (!activeStatuses.includes(st)) return false;
+    if (statusFilter && st !== statusFilter) return false;
+    return true;
+  });
+}
+
+function updateKanbanColumnVisibility() {
+  const board = document.getElementById('order-kanban-view');
+  const statusFilterEl = document.getElementById('order-filter-status');
+  const statusFilter = (statusFilterEl?.value || '').toLowerCase();
+
+  if (statusFilterEl) {
+    statusFilterEl.style.display = currentOrderSubTab === 'active' ? 'inline-block' : 'none';
+  }
+
+  const colMap = {
+    pending: document.getElementById('kanban-col-pending'),
+    preparing: document.getElementById('kanban-col-preparing'),
+    dispatched: document.getElementById('kanban-col-dispatched'),
+    delivered: document.getElementById('kanban-col-delivered'),
+    cancelled: document.getElementById('kanban-col-cancelled')
+  };
+
+  let visibleKeys = [];
+  if (currentOrderSubTab === 'completed') {
+    visibleKeys = ['delivered'];
+  } else if (currentOrderSubTab === 'cancelled') {
+    visibleKeys = ['cancelled'];
+  } else if (statusFilter && ['pending', 'preparing', 'dispatched'].includes(statusFilter)) {
+    visibleKeys = [statusFilter];
+  } else {
+    visibleKeys = ['pending', 'preparing', 'dispatched'];
+  }
+
+  Object.entries(colMap).forEach(([key, colEl]) => {
+    if (!colEl) return;
+    colEl.style.display = visibleKeys.includes(key) ? 'flex' : 'none';
+  });
+
+  if (board) {
+    board.classList.toggle('kanban-cols-3', visibleKeys.length === 3);
+    board.classList.toggle('kanban-cols-1', visibleKeys.length === 1);
+  }
+}
+
+function switchOrderSubTab(tabKey) {
+  const validKeys = ['active', 'completed', 'cancelled'];
+  currentOrderSubTab = validKeys.includes(tabKey) ? tabKey : 'active';
+
+  document.querySelectorAll('.orders-subtab-btn').forEach(btn => {
+    const isMatch = btn.getAttribute('data-orders-tab') === currentOrderSubTab;
+    btn.classList.toggle('active', isMatch);
+    btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+  });
+
+  applyOrderFilters();
+}
+window.switchOrderSubTab = switchOrderSubTab;
+
+function applyOrderFilters() {
+  updateKanbanColumnVisibility();
+  renderKanban(allOrders);
+  renderOrdersTable(getFilteredOrdersForCurrentView(allOrders));
+}
+window.applyOrderFilters = applyOrderFilters;
+
 async function loadOrders() {
   try {
     const orderTypeFilter = document.getElementById('order-filter-type')?.value || '';
@@ -469,8 +561,7 @@ async function loadOrders() {
     if (res && res.orders) {
       allOrders = res.orders;
       renderOwnerVoidAlertBanner(allOrders);
-      renderKanban(allOrders);
-      renderOrdersTable(allOrders);
+      applyOrderFilters();
       renderOverviewOrders(allOrders.slice(0, 5));
     }
   } catch (err) {
@@ -568,9 +659,7 @@ function renderKanban(orders) {
   Object.values(columns).forEach(col => { if (col) col.innerHTML = ''; });
 
   orders.forEach(order => {
-    let status = (order.status || 'pending').toLowerCase();
-    if (status === 'paid' || status === 'new' || status === 'unpaid' || status === 'pending_admin_quote' || status === 'pending_approval') status = 'pending';
-    if (status === 'cancellation_requested') status = 'preparing';
+    const status = normalizeOrderKanbanStatus(order);
     if (counts[status] !== undefined) counts[status]++;
     if (!columns[status]) return;
 
@@ -707,11 +796,24 @@ function renderKanban(orders) {
   if (document.getElementById('kanban-count-dispatched')) document.getElementById('kanban-count-dispatched').innerText = counts.dispatched;
   if (document.getElementById('kanban-count-delivered')) document.getElementById('kanban-count-delivered').innerText = counts.delivered;
   if (document.getElementById('kanban-count-cancelled')) document.getElementById('kanban-count-cancelled').innerText = counts.cancelled;
+
+  const activeTotal = counts.pending + counts.preparing + counts.dispatched;
+  if (document.getElementById('orders-subtab-count-active')) document.getElementById('orders-subtab-count-active').innerText = activeTotal;
+  if (document.getElementById('orders-subtab-count-completed')) document.getElementById('orders-subtab-count-completed').innerText = counts.delivered;
+  if (document.getElementById('orders-subtab-count-cancelled')) document.getElementById('orders-subtab-count-cancelled').innerText = counts.cancelled;
+
+  updateKanbanColumnVisibility();
 }
 
 function renderOrdersTable(orders) {
   const tbody = document.getElementById('orders-table-tbody');
+  if (!tbody) return;
   tbody.innerHTML = '';
+
+  if (!orders || orders.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 24px;">No orders found for the selected tab or filter.</td></tr>`;
+    return;
+  }
 
   orders.forEach(order => {
     const tr = document.createElement('tr');

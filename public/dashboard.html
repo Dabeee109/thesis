@@ -308,12 +308,37 @@
         <!-- TAB 2: ORDERS & KANBAN -->
         <!-- ================================================================= -->
         <section id="tab-orders" class="tab-pane">
+          <!-- Order Operations Sub-Tabs -->
+          <div class="orders-subnav-bar" role="tablist" aria-label="Order Operations Views">
+            <button type="button" id="orders-tab-btn-active" class="orders-subtab-btn active" role="tab" aria-selected="true" data-orders-tab="active" onclick="switchOrderSubTab('active')">
+              <span>🔥</span>
+              <span>Active Orders</span>
+              <span class="badge badge-pending" id="orders-subtab-count-active">0</span>
+            </button>
+            <button type="button" id="orders-tab-btn-completed" class="orders-subtab-btn" role="tab" aria-selected="false" data-orders-tab="completed" onclick="switchOrderSubTab('completed')">
+              <span>✅</span>
+              <span>Completed Orders</span>
+              <span class="badge badge-delivered" id="orders-subtab-count-completed">0</span>
+            </button>
+            <button type="button" id="orders-tab-btn-cancelled" class="orders-subtab-btn" role="tab" aria-selected="false" data-orders-tab="cancelled" onclick="switchOrderSubTab('cancelled')">
+              <span>❌</span>
+              <span>Cancelled / Voided</span>
+              <span class="badge badge-danger" id="orders-subtab-count-cancelled">0</span>
+            </button>
+          </div>
+
           <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;">
             <div style="display: flex; gap: 10px;">
               <button class="btn btn-primary btn-sm" id="view-kanban-btn" onclick="toggleOrderView('kanban')">Kanban View</button>
               <button class="btn btn-secondary btn-sm" id="view-table-btn" onclick="toggleOrderView('table')">Table View</button>
             </div>
-            <div style="display: flex; gap: 10px;">
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              <select class="form-control" style="width: auto; padding: 6px 12px; font-size: 0.85rem;" id="order-filter-status" onchange="applyOrderFilters()" aria-label="Filter Active Order Stage">
+                <option value="">All Active Stages</option>
+                <option value="pending">⏳ Pending Approval (Cashier)</option>
+                <option value="preparing">🍳 In Kitchen Preparation (Chef)</option>
+                <option value="dispatched">🛵 Dispatched / On Delivery</option>
+              </select>
               <select class="form-control" style="width: auto; padding: 6px 12px; font-size: 0.85rem;" id="order-filter-type" onchange="loadOrders()">
                 <option value="">All Order Types</option>
                 <option value="delivery">Delivery</option>
@@ -324,9 +349,9 @@
           </div>
 
           <!-- Kanban Board -->
-          <div id="order-kanban-view" class="kanban-board kanban-container kanban-board-wrapper">
+          <div id="order-kanban-view" class="kanban-board kanban-container kanban-board-wrapper kanban-cols-3">
             <!-- Column 1: Pending -->
-            <div class="kanban-column">
+            <div class="kanban-column" id="kanban-col-pending">
               <div class="kanban-header" style="border-top: 3px solid var(--status-warning);">
                 <span>⏳ Pending Approval</span>
                 <span class="badge badge-pending" id="kanban-count-pending">0</span>
@@ -335,7 +360,7 @@
             </div>
 
             <!-- Column 2: Preparing -->
-            <div class="kanban-column">
+            <div class="kanban-column" id="kanban-col-preparing">
               <div class="kanban-header" style="border-top: 3px solid var(--status-info);">
                 <span>🍳 In Kitchen Preparation</span>
                 <span class="badge badge-preparing" id="kanban-count-preparing">0</span>
@@ -344,7 +369,7 @@
             </div>
 
             <!-- Column 3: Dispatched -->
-            <div class="kanban-column">
+            <div class="kanban-column" id="kanban-col-dispatched">
               <div class="kanban-header" style="border-top: 3px solid var(--brand-accent);">
                 <span>🛵 Dispatched / On Delivery</span>
                 <span class="badge badge-dispatched" id="kanban-count-dispatched">0</span>
@@ -352,8 +377,8 @@
               <div class="kanban-cards" id="kanban-dispatched"></div>
             </div>
 
-            <!-- Column 4: Delivered -->
-            <div class="kanban-column">
+            <!-- Column 4: Delivered (Completed Tab) -->
+            <div class="kanban-column" id="kanban-col-delivered" style="display: none;">
               <div class="kanban-header" style="border-top: 3px solid var(--status-success);">
                 <span>✅ Delivered / Completed</span>
                 <span class="badge badge-delivered" id="kanban-count-delivered">0</span>
@@ -361,8 +386,8 @@
               <div class="kanban-cards" id="kanban-delivered"></div>
             </div>
 
-            <!-- Column 5: Cancelled / Voided -->
-            <div class="kanban-column">
+            <!-- Column 5: Cancelled / Voided (Cancelled Tab) -->
+            <div class="kanban-column" id="kanban-col-cancelled" style="display: none;">
               <div class="kanban-header" style="border-top: 3px solid var(--status-danger);">
                 <span>❌ Cancelled / Voided</span>
                 <span class="badge badge-danger" id="kanban-count-cancelled">0</span>
