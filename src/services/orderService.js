@@ -15,6 +15,7 @@ const { verifyQuote } = require('./geoService');
 const { sendFeedbackPrompt, sendTextMessage } = require('./messengerService');
 const { getSession, saveSession, resetUserSession } = require('./sessionManager');
 const feedbackService = require('./feedbackService');
+const { parseArrivingTimeToTimestamp, resolveOrderScheduledTimestamp } = require('./arrivingTimeParser');
 
 /**
  * Generate unique order number (e.g. DNR-20260901-004)
@@ -294,7 +295,9 @@ async function createOrder(orderDataOrPsid, maybeOrderData) {
   let orderNumber = '';
   const effectiveLandmark = orderData.landmark || null;
   const effectiveDiningMode = orderData.dining_mode || orderData.diningMode || (orderType === 'pickup' ? 'Pick-up' : 'Delivery');
-  const effectiveArrivingTime = orderData.arriving_time || orderData.arrivingTime || orderData.eta || null;
+  const rawArrivingTime = orderData.arriving_time || orderData.arrivingTime || orderData.scheduled_time || orderData.eta || null;
+  const parsedArrivingTime = parseArrivingTimeToTimestamp(rawArrivingTime);
+  const effectiveArrivingTime = parsedArrivingTime.timestamp;
   const effectiveNotes = customerNotes || orderData.customerNotes || orderData.customer_notes || orderData.note || orderData.notes || null;
   const initialOrderStatus = orderData.status || 'pending';
 
@@ -769,6 +772,11 @@ async function getOrdersList(filters = {}) {
       TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS customer_name,
       COALESCE(o.customer_phone, c.phone_number) AS customer_phone,
       o.order_type,
+      o.dining_mode,
+      o.arriving_time,
+      o.landmark,
+      o.is_preorder,
+      o.note,
       o.status,
       o.subtotal,
       o.delivery_fee,
@@ -821,11 +829,17 @@ async function getOrdersList(filters = {}) {
     sql += ` AND p.is_mismatch = 1`;
   }
 
-  sql += ` ORDER BY o.created_at DESC LIMIT 100`;
+  sql += ` ORDER BY
+    CASE WHEN LOWER(o.status) IN ('delivered', 'cancelled', 'voided') THEN 1 ELSE 0 END ASC,
+    CASE WHEN LOWER(o.status) IN ('delivered', 'cancelled', 'voided') THEN NULL ELSE COALESCE(NULLIF(o.arriving_time, ''), o.created_at) END ASC,
+    o.created_at DESC
+    LIMIT 100`;
 
   const [orders] = await db.query(sql, params);
 
   // Fetch line items for each order
+  const nowRef = new Date();
+  const isSqliteFallback = typeof db.isUsingFallback === 'function' && db.isUsingFallback();
   for (const order of orders) {
     const [items] = await db.query(
       `SELECT id, menu_item_id, item_name, unit_price, quantity, subtotal, special_instructions 
@@ -838,11 +852,37 @@ async function getOrdersList(filters = {}) {
     order.landmark = order.landmark || '';
     order.dining_mode = order.dining_mode || (order.order_type === 'pickup' ? 'Pick-up' : 'Delivery');
     order.arriving_time = order.arriving_time || '';
+
+    const scheduledMeta = resolveOrderScheduledTimestamp(order, nowRef, { createdAtIsUtc: isSqliteFallback });
+    order.scheduled_time = scheduledMeta.timestamp;
+    order.scheduled_time_iso = scheduledMeta.iso;
+    order.is_asap = scheduledMeta.isAsap;
+    order._scheduledEpochMs = scheduledMeta.epochMs;
+
     order.discount_type = order.discount_type || 'NONE';
     order.discount_amount = parseFloat(order.discount_amount || 0);
     order.discount_id_number = order.discount_id_number || null;
     order.discount_id_name = order.discount_id_name || null;
     order.discount_id_image_url = order.discount_id_image_url || null;
+  }
+
+  // Ensure exact chronological priority sorting for active orders (handles legacy text times too)
+  const isTerminal = (st) => ['delivered', 'cancelled', 'voided'].includes(String(st || '').toLowerCase());
+  orders.sort((a, b) => {
+    const aTerm = isTerminal(a.status);
+    const bTerm = isTerminal(b.status);
+    if (aTerm !== bTerm) return aTerm ? 1 : -1;
+    if (!aTerm) {
+      const diff = (a._scheduledEpochMs || 0) - (b._scheduledEpochMs || 0);
+      if (diff !== 0) return diff;
+      return (a.id || 0) - (b.id || 0);
+    }
+    const aCreated = new Date(a.created_at || 0).getTime() || 0;
+    const bCreated = new Date(b.created_at || 0).getTime() || 0;
+    return bCreated - aCreated;
+  });
+  for (const order of orders) {
+    delete order._scheduledEpochMs;
   }
 
   return orders;

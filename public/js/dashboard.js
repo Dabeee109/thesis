@@ -69,6 +69,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }, 5000);
 
+  // 4c. Priority Queue & Countdown Urgency Auto-Refresh (every 30s)
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && Array.isArray(allOrders) && allOrders.length > 0) {
+      if (typeof applyOrderFilters === 'function') {
+        applyOrderFilters();
+      }
+    }
+  }, 30000);
+
   // 5. Setup Menu Image Dropzone and File Picker
   setupMenuImagePicker();
 });
@@ -475,8 +484,103 @@ function normalizeOrderKanbanStatus(order) {
   return status;
 }
 
+function parseOrderScheduledMs(order) {
+  if (!order) return Date.now();
+  const candidates = [order.scheduled_time_iso, order.scheduled_time, order.arriving_time, order.created_at];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const str = String(raw).trim();
+    if (!str) continue;
+    if (/^\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}/.test(str)) {
+      const normalized = str.includes('T') ? str : str.replace(' ', 'T');
+      const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
+      const parsed = new Date(hasTz ? normalized : `${normalized}+08:00`);
+      if (!isNaN(parsed.getTime())) return parsed.getTime();
+    } else {
+      const parsed = new Date(str);
+      if (!isNaN(parsed.getTime())) return parsed.getTime();
+    }
+  }
+  return Date.now();
+}
+
+function formatScheduledTimeShort(ms, nowMs = Date.now()) {
+  const dt = new Date(ms);
+  if (isNaN(dt.getTime())) return '';
+  const nowDt = new Date(nowMs);
+  const timePart = dt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+  const sameDay = dt.getFullYear() === nowDt.getFullYear() &&
+    dt.getMonth() === nowDt.getMonth() &&
+    dt.getDate() === nowDt.getDate();
+  if (sameDay) return timePart;
+  const datePart = dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${datePart}, ${timePart}`;
+}
+
+function getOrderUrgencyMeta(order, nowMs = Date.now()) {
+  const scheduledMs = parseOrderScheduledMs(order);
+  const minutesRemaining = Math.round((scheduledMs - nowMs) / 60000);
+  const timeLabel = formatScheduledTimeShort(scheduledMs, nowMs);
+  const isAsapFlag = Boolean(order && order.is_asap);
+
+  if (isAsapFlag || minutesRemaining <= 20) {
+    const label = (!isAsapFlag && minutesRemaining > 0 && timeLabel)
+      ? `🔴 DUE SOON / ASAP • ${timeLabel} (${minutesRemaining}m)`
+      : '🔴 DUE SOON / ASAP';
+    return {
+      tier: 'urgent',
+      className: 'urgency-badge urgency-urgent',
+      minutesRemaining,
+      timeLabel,
+      label
+    };
+  }
+
+  if (minutesRemaining <= 60) {
+    return {
+      tier: 'upcoming',
+      className: 'urgency-badge urgency-upcoming',
+      minutesRemaining,
+      timeLabel,
+      label: `🟠 UPCOMING - ${timeLabel} (${minutesRemaining}m)`
+    };
+  }
+
+  const hrs = Math.floor(minutesRemaining / 60);
+  const mins = minutesRemaining % 60;
+  const remainingText = mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  return {
+    tier: 'advance',
+    className: 'urgency-badge urgency-advance',
+    minutesRemaining,
+    timeLabel,
+    label: `🔵 ADVANCE ORDER - ${timeLabel} (${remainingText})`
+  };
+}
+
+function sortOrdersForQueue(orders) {
+  const list = Array.isArray(orders) ? [...orders] : [];
+  const isTerminal = (o) => {
+    const st = normalizeOrderKanbanStatus(o);
+    return st === 'delivered' || st === 'cancelled';
+  };
+  return list.sort((a, b) => {
+    const aTerm = isTerminal(a);
+    const bTerm = isTerminal(b);
+    if (aTerm !== bTerm) return aTerm ? 1 : -1;
+    if (!aTerm) {
+      const diff = parseOrderScheduledMs(a) - parseOrderScheduledMs(b);
+      if (diff !== 0) return diff;
+      return (a.id || 0) - (b.id || 0);
+    }
+    const aCreated = new Date(a.created_at || 0).getTime() || 0;
+    const bCreated = new Date(b.created_at || 0).getTime() || 0;
+    return bCreated - aCreated;
+  });
+}
+
 function getFilteredOrdersForCurrentView(orders) {
-  const list = Array.isArray(orders) ? orders : [];
+  const list = sortOrdersForQueue(orders);
   if (currentOrderSubTab === 'completed') {
     return list.filter(o => normalizeOrderKanbanStatus(o) === 'delivered');
   }
@@ -658,10 +762,19 @@ function renderKanban(orders) {
   const counts = { pending: 0, preparing: 0, dispatched: 0, delivered: 0, cancelled: 0 };
   Object.values(columns).forEach(col => { if (col) col.innerHTML = ''; });
 
-  orders.forEach(order => {
+  const nowMs = Date.now();
+  const sortedOrders = sortOrdersForQueue(orders);
+
+  sortedOrders.forEach(order => {
     const status = normalizeOrderKanbanStatus(order);
     if (counts[status] !== undefined) counts[status]++;
     if (!columns[status]) return;
+
+    const isActiveStage = status === 'pending' || status === 'preparing' || status === 'dispatched';
+    const urgencyMeta = isActiveStage ? getOrderUrgencyMeta(order, nowMs) : null;
+    const urgencyBadgeHtml = urgencyMeta
+      ? `<div><span class="${urgencyMeta.className}" title="Scheduled Arriving Time: ${escapeHtml(order.scheduled_time || order.arriving_time || '')}">${escapeHtml(urgencyMeta.label)}</span></div>`
+      : '';
 
     const itemsSummary = (order.items || []).map(i => `${i.quantity}x ${i.item_name}`).join(', ');
 
@@ -772,6 +885,7 @@ function renderKanban(orders) {
         <span class="order-number">#${order.order_number}</span>
         ${paymentBadge}
       </div>
+      ${urgencyBadgeHtml}
       <div style="font-weight: 700; font-size: 0.92rem; margin-bottom: 4px;">${escapeHtml(order.customer_name || 'Customer')}</div>
       <div class="order-items-preview">${itemsSummary || '1x Order item'}</div>
       ${voidNotice}
@@ -815,13 +929,22 @@ function renderOrdersTable(orders) {
     return;
   }
 
+  const nowMs = Date.now();
   orders.forEach(order => {
     const tr = document.createElement('tr');
     const itemsCount = (order.items || []).reduce((sum, i) => sum + i.quantity, 0);
+    const normStatus = normalizeOrderKanbanStatus(order);
+    const isActiveStage = normStatus === 'pending' || normStatus === 'preparing' || normStatus === 'dispatched';
+    const urgencyCellHtml = isActiveStage
+      ? `<div style="margin-top: 4px;"><span class="${getOrderUrgencyMeta(order, nowMs).className}" style="margin-bottom: 0;">${escapeHtml(getOrderUrgencyMeta(order, nowMs).label)}</span></div>`
+      : '';
 
     tr.innerHTML = `
       <td><strong>#${order.order_number}</strong></td>
-      <td>${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+      <td>
+        <div>${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+        ${urgencyCellHtml}
+      </td>
       <td>${escapeHtml(order.customer_name || 'Customer')}</td>
       <td><span class="badge ${order.order_type === 'delivery' ? 'badge-dispatched' : 'badge-preparing'}">${order.order_type}</span></td>
       <td>${itemsCount} items</td>
@@ -977,12 +1100,17 @@ async function viewOrderDetails(orderId) {
 
           ${isPickupOrDineIn ? `
             <div style="font-size: 0.88rem; color: var(--brand-gold); margin-bottom: 3px;">
-              ⏰ <strong>Arriving Time:</strong> ${escapeHtml(o.arriving_time || '-')}
+              ⏰ <strong>Arriving Time:</strong> ${escapeHtml(o.arriving_time ? (/^\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}/.test(String(o.arriving_time)) ? formatScheduledTimeShort(parseOrderScheduledMs(o)) + ` (${o.arriving_time})` : o.arriving_time) : '-')}
             </div>
             <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 3px;">
               📍 Fulfillment: <em>${escapeHtml(diningModeLabel)} (In-Store)</em>
             </div>
           ` : `
+            ${o.arriving_time ? `
+              <div style="font-size: 0.88rem; color: var(--brand-gold); margin-bottom: 3px;">
+                ⏰ <strong>Scheduled Time:</strong> ${escapeHtml(/^\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}/.test(String(o.arriving_time)) ? formatScheduledTimeShort(parseOrderScheduledMs(o)) + ` (${o.arriving_time})` : o.arriving_time)}
+              </div>
+            ` : ''}
             <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 3px;">
               📍 Address: <strong>${escapeHtml(o.delivery_address || 'N/A')}</strong>
             </div>

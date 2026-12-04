@@ -39,12 +39,13 @@ test('Order Operations Sub-Tabs (Active / Completed / Cancelled) & Role Status F
   await t.test('3. dashboard.js filtering and tab-switching functions work accurately for Cashier, Chef, Dispatcher, Completed, and Cancelled', () => {
     // Extract the helper functions into a sandboxed test harness
     const normalizeMatch = js.match(/function normalizeOrderKanbanStatus\(order\) \{[\s\S]*?\n\}/);
+    const parseMatch = js.match(/function parseOrderScheduledMs\(order\) \{[\s\S]*?\n\}/);
+    const sortMatch = js.match(/function sortOrdersForQueue\(orders\) \{[\s\S]*?\n\}/);
     const filterMatch = js.match(/function getFilteredOrdersForCurrentView\(orders\) \{[\s\S]*?\n\}/);
     assert.ok(normalizeMatch, 'normalizeOrderKanbanStatus must exist');
+    assert.ok(parseMatch, 'parseOrderScheduledMs must exist');
+    assert.ok(sortMatch, 'sortOrdersForQueue must exist');
     assert.ok(filterMatch, 'getFilteredOrdersForCurrentView must exist');
-
-    let mockStatusFilter = '';
-    let mockTab = 'active';
 
     const harnessFn = new Function('getTab', 'getStatusFilter', `
       let currentOrderSubTab = getTab();
@@ -55,6 +56,8 @@ test('Order Operations Sub-Tabs (Active / Completed / Cancelled) & Role Status F
         }
       };
       ${normalizeMatch[0]}
+      ${parseMatch[0]}
+      ${sortMatch[0]}
       ${filterMatch[0]}
       return { normalizeOrderKanbanStatus, getFilteredOrdersForCurrentView };
     `);
