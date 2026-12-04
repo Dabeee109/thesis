@@ -16,6 +16,7 @@ const { sendFeedbackPrompt, sendTextMessage } = require('./messengerService');
 const { getSession, saveSession, resetUserSession } = require('./sessionManager');
 const feedbackService = require('./feedbackService');
 const { parseArrivingTimeToTimestamp, resolveOrderScheduledTimestamp } = require('./arrivingTimeParser');
+const { detectSharedHomeAddresses } = require('./sharedAddressDetector');
 
 /**
  * Generate unique order number (e.g. DNR-20260901-004)
@@ -407,6 +408,42 @@ async function createOrder(orderDataOrPsid, maybeOrderData) {
     itemCount: enrichedItems.length
   });
 
+  // 10b. Non-blocking Shared Home Address Detection (multiple distinct users -> single home address)
+  let sharedAddressAlert = null;
+  if (orderType === 'delivery' && (effectiveDeliveryAddress || (customerLat && customerLng))) {
+    try {
+      const [activeDelivRows] = await db.query(
+        `SELECT o.id, o.order_number, o.customer_id, c.psid,
+                TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS customer_name,
+                COALESCE(o.customer_phone, c.phone_number) AS customer_phone,
+                o.order_type, o.dining_mode, o.status, o.delivery_address,
+                o.customer_lat, o.customer_lng, p.payment_method
+         FROM orders o
+         LEFT JOIN customers c ON o.customer_id = c.id
+         LEFT JOIN payments p ON o.id = p.order_id
+         WHERE LOWER(COALESCE(o.order_type, '')) = 'delivery'
+           AND LOWER(COALESCE(o.status, 'pending')) NOT IN ('delivered', 'cancelled', 'voided')`
+      );
+      detectSharedHomeAddresses(activeDelivRows || []);
+      const matched = (activeDelivRows || []).find(r => r.id === orderId);
+      if (matched && matched.shared_address_alert) {
+        sharedAddressAlert = matched.shared_address_alert;
+        broadcastSSE('SHARED_ADDRESS_ALERT', {
+          orderId,
+          orderNumber,
+          customerName: `${firstName} ${lastName}`.trim(),
+          address: sharedAddressAlert.address,
+          userCount: sharedAddressAlert.userCount,
+          orderCount: sharedAddressAlert.orderCount,
+          allCod: sharedAddressAlert.allCod,
+          peers: sharedAddressAlert.peers
+        });
+      }
+    } catch (sharedErr) {
+      console.warn('[orderService] Shared address detection warning:', sharedErr.message);
+    }
+  }
+
   // 11. Send notification record & outbound push to Messenger (Module 2.C)
   const isPendingAdminQuote = String(initialOrderStatus).toUpperCase() === 'PENDING_ADMIN_QUOTE';
   const pendingApprovalMsg = "Salamat po! Ang inyong order ay **Pending Approval** na sa aming system. I-notify po namin kayo agad oras na ma-verify ng store.";
@@ -782,6 +819,8 @@ async function getOrdersList(filters = {}) {
       o.delivery_fee,
       o.total_amount,
       o.delivery_address,
+      o.customer_lat,
+      o.customer_lng,
       o.distance_km,
       o.customer_notes,
       o.cancellation_reason,
@@ -885,6 +924,9 @@ async function getOrdersList(filters = {}) {
     delete order._scheduledEpochMs;
   }
 
+  // Flag active delivery orders where multiple distinct users share the same home address
+  detectSharedHomeAddresses(orders);
+
   return orders;
 }
 
@@ -939,6 +981,33 @@ async function getOrderDetails(orderIdentifier) {
   order.landmark = order.landmark || '';
   order.dining_mode = order.dining_mode || (order.order_type === 'pickup' ? 'Pick-up' : 'Delivery');
   order.arriving_time = order.arriving_time || '';
+  order.shared_address_alert = null;
+
+  // Attach live shared-address peer context for active delivery orders
+  const ordStatusLower = String(order.status || '').toLowerCase();
+  if (String(order.order_type || '').toLowerCase() === 'delivery' && !['delivered', 'cancelled', 'voided'].includes(ordStatusLower)) {
+    try {
+      const [activeDelivRows] = await db.query(
+        `SELECT o.id, o.order_number, o.customer_id, c.psid,
+                TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS customer_name,
+                COALESCE(o.customer_phone, c.phone_number) AS customer_phone,
+                o.order_type, o.dining_mode, o.status, o.delivery_address,
+                o.customer_lat, o.customer_lng, p.payment_method
+         FROM orders o
+         LEFT JOIN customers c ON o.customer_id = c.id
+         LEFT JOIN payments p ON o.id = p.order_id
+         WHERE LOWER(COALESCE(o.order_type, '')) = 'delivery'
+           AND LOWER(COALESCE(o.status, 'pending')) NOT IN ('delivered', 'cancelled', 'voided')`
+      );
+      detectSharedHomeAddresses(activeDelivRows || []);
+      const matched = (activeDelivRows || []).find(r => r.id === order.id);
+      if (matched && matched.shared_address_alert) {
+        order.shared_address_alert = matched.shared_address_alert;
+      }
+    } catch (sharedDetailErr) {
+      console.warn('[orderService] getOrderDetails shared address check warning:', sharedDetailErr.message);
+    }
+  }
   order.discount_type = order.discount_type || 'NONE';
   order.discount_amount = parseFloat(order.discount_amount || 0);
   order.discount_id_number = order.discount_id_number || null;

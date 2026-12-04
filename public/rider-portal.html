@@ -760,6 +760,15 @@
               <span>🛵 Fare: <strong style="color: var(--brand-gold);">₱${parseFloat(del.final_fare || 0).toFixed(2)}</strong></span>
             </div>
 
+            ${del.shared_address_alert && !isDelivered ? `
+              <div style="font-size: 0.82rem; padding: 8px 10px; background: rgba(168, 85, 247, 0.16); border-radius: 8px; color: #f3e8ff; margin-bottom: 10px; border: 1px dashed rgba(192, 132, 252, 0.65);">
+                <div style="font-weight: 800; color: #e9d5ff; margin-bottom: 2px;">🏠 Same Home Drop-off (${del.shared_address_alert.userCount} Users)</div>
+                <div style="color: var(--text-secondary); font-size: 0.78rem;">
+                  Also deliver with: ${(del.shared_address_alert.peers || []).map(p => `<strong>#${p.order_number}</strong> (${p.customer_name || 'Customer'})`).join(', ')} — puwedeng sabay iabot sa iisang lokasyon.
+                </div>
+              </div>
+            ` : ''}
+
             ${del.customer_notes ? `
               <div style="font-size: 0.82rem; padding: 6px 10px; background: var(--bg-surface-elevated); border-radius: 6px; color: var(--brand-crema); margin-bottom: 10px; border-left: 2px solid var(--brand-primary);">
                 📝 <em>"${del.customer_notes}"</em>

@@ -376,6 +376,11 @@ function handleRealtimeEvent(eventType, data) {
     }
     loadOrders();
     loadDeliveries();
+  } else if (eventType === 'SHARED_ADDRESS_ALERT') {
+    const peerNums = Array.isArray(data.peers) ? data.peers.map(p => `#${p.order_number}`).join(', ') : '';
+    API.toast(`🏠 Shared Home Address Alert: ${data.userCount || 2} different users ordered to the same address (#${data.orderNumber}${peerNums ? ' & ' + peerNums : ''}).`, 'warning');
+    loadOrders();
+    loadDeliveries();
   } else if (eventType === 'ORDER_STATUS_CHANGED' || eventType === 'PAYMENT_UPDATE' || eventType === 'ORDER_PAYMENT_UNDERPAID') {
     if (eventType === 'ORDER_PAYMENT_UNDERPAID') {
       playOrderChime();
@@ -665,12 +670,90 @@ async function loadOrders() {
     if (res && res.orders) {
       allOrders = res.orders;
       renderOwnerVoidAlertBanner(allOrders);
+      renderSharedAddressAlertBanner(allOrders);
       applyOrderFilters();
       renderOverviewOrders(allOrders.slice(0, 5));
     }
   } catch (err) {
     console.error('Load orders error:', err);
   }
+}
+
+function renderSharedAddressAlertBanner(orders) {
+  const container = document.getElementById('shared-address-alert-container');
+  if (!container) return;
+
+  const grouped = new Map();
+  (orders || []).forEach(o => {
+    const sa = o && o.shared_address_alert;
+    if (!sa || !sa.groupId) return;
+    if (!grouped.has(sa.groupId)) {
+      grouped.set(sa.groupId, {
+        groupId: sa.groupId,
+        address: sa.address || o.delivery_address || 'Shared Address',
+        userCount: sa.userCount || 2,
+        allCod: Boolean(sa.allCod),
+        matchReason: sa.matchReason || 'address',
+        orders: []
+      });
+    }
+    grouped.get(sa.groupId).orders.push(o);
+  });
+
+  if (grouped.size === 0) {
+    container.style.display = 'none';
+    container.innerHTML = '';
+    return;
+  }
+
+  container.style.display = 'block';
+  const groupCardsHtml = Array.from(grouped.values()).map(g => {
+    const orderChips = g.orders.map(o => `
+      <button type="button" onclick="viewOrderDetails(${Number(o.id)})" style="background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(192, 132, 252, 0.5); color: #f3e8ff; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+        <span>#${escapeHtml(o.order_number)}</span>
+        <span style="color: #d8b4fe; font-weight: 500;">(${escapeHtml(o.customer_name || 'Customer')})</span>
+      </button>
+    `).join('');
+
+    const codBadge = g.allCod
+      ? `<span style="font-size: 0.72rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.55);">⚠️ Multiple COD — Verify Before Prep</span>`
+      : '';
+
+    return `
+      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 8px 12px; background: rgba(0, 0, 0, 0.24); border-radius: 8px; border: 1px solid rgba(192, 132, 252, 0.28); margin-top: 8px;">
+        <div style="min-width: 220px; flex: 1;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <strong style="color: #f3e8ff; font-size: 0.86rem;">📍 ${escapeHtml(g.address)}</strong>
+            <span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.24); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.45);">${g.userCount} Distinct Users • ${g.orders.length} Orders</span>
+            ${codBadge}
+          </div>
+          <div style="font-size: 0.76rem; color: var(--text-secondary); margin-top: 3px;">
+            Puwedeng pagsabayin sa iisang rider (Batch Delivery) o i-verify kung duplicate/prank order.
+          </div>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          ${orderChips}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="card" style="background: linear-gradient(135deg, rgba(168, 85, 247, 0.16), rgba(107, 33, 168, 0.22)); border: 1.5px solid rgba(192, 132, 252, 0.7); padding: 14px 18px; border-radius: 12px;">
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="font-size: 1.4rem;">🏠</span>
+        <div>
+          <div style="font-weight: 800; font-size: 0.96rem; color: #e9d5ff;">
+            Shared Home Address Detected (${grouped.size} Active ${grouped.size === 1 ? 'Location' : 'Locations'})
+          </div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary);">
+            Multiple distinct customers placed active delivery orders to the same home address (non-blocking alert).
+          </div>
+        </div>
+      </div>
+      ${groupCardsHtml}
+    </div>
+  `;
 }
 
 function renderOwnerVoidAlertBanner(orders) {
@@ -877,6 +960,18 @@ function renderKanban(orders) {
       `;
     }
 
+    let sharedAddressNotice = '';
+    if (isActiveStage && order.shared_address_alert) {
+      const sa = order.shared_address_alert;
+      const peerText = (sa.peers || []).map(p => `${escapeHtml(p.customer_name || 'Customer')} (#${escapeHtml(p.order_number)})`).join(', ');
+      sharedAddressNotice = `
+        <div style="margin: 6px 0; padding: 6px 8px; background: rgba(168, 85, 247, 0.16); border: 1px dashed #c084fc; border-radius: 4px;">
+          <div style="color: #e9d5ff; font-size: 0.75rem; font-weight: 800;">🏠 Shared Address (${sa.userCount} Users)${sa.allCod ? ' • ⚠️ Multi-COD' : ''}</div>
+          <div style="font-size: 0.71rem; color: var(--text-secondary); margin-top: 2px;">Same drop-off w/ ${peerText}</div>
+        </div>
+      `;
+    }
+
     const card = document.createElement('div');
     card.className = `order-card ${status === 'cancelled' ? 'order-card-cancelled' : ''}`;
     card.onclick = () => viewOrderDetails(order.id);
@@ -891,6 +986,7 @@ function renderKanban(orders) {
       ${voidNotice}
       ${cancelReqNotice}
       ${thirdPartyNotice}
+      ${sharedAddressNotice}
       ${order.cancellation_reason ? `<div style="font-size: 0.76rem; color: var(--status-danger); margin-top: 4px;">Reason: ${order.cancellation_reason}</div>` : ''}
       <div class="order-card-footer">
         <div>
@@ -939,13 +1035,20 @@ function renderOrdersTable(orders) {
       ? `<div style="margin-top: 4px;"><span class="${getOrderUrgencyMeta(order, nowMs).className}" style="margin-bottom: 0;">${escapeHtml(getOrderUrgencyMeta(order, nowMs).label)}</span></div>`
       : '';
 
+    const sharedTableBadgeHtml = (isActiveStage && order.shared_address_alert)
+      ? `<div style="margin-top: 4px;"><span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.6); font-size: 0.7rem;">🏠 Shared Address (${order.shared_address_alert.userCount} Users)</span></div>`
+      : '';
+
     tr.innerHTML = `
       <td><strong>#${order.order_number}</strong></td>
       <td>
         <div>${new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
         ${urgencyCellHtml}
       </td>
-      <td>${escapeHtml(order.customer_name || 'Customer')}</td>
+      <td>
+        <div>${escapeHtml(order.customer_name || 'Customer')}</div>
+        ${sharedTableBadgeHtml}
+      </td>
       <td><span class="badge ${order.order_type === 'delivery' ? 'badge-dispatched' : 'badge-preparing'}">${order.order_type}</span></td>
       <td>${itemsCount} items</td>
       <td><strong>₱${parseFloat(order.total_amount).toFixed(2)}</strong></td>
@@ -1117,6 +1220,23 @@ async function viewOrderDetails(orderId) {
             ${o.landmark ? `
               <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 3px;">
                 🚩 Landmark: <strong>${escapeHtml(o.landmark)}</strong>
+              </div>
+            ` : ''}
+            ${o.shared_address_alert ? `
+              <div style="margin-top: 8px; padding: 10px 12px; background: rgba(168, 85, 247, 0.16); border: 1px solid rgba(192, 132, 252, 0.55); border-radius: 8px;">
+                <div style="font-size: 0.84rem; font-weight: 800; color: #e9d5ff; margin-bottom: 4px;">
+                  🏠 Shared Home Address Alert (${o.shared_address_alert.userCount} Distinct Users)${o.shared_address_alert.allCod ? ' • ⚠️ Multiple COD' : ''}
+                </div>
+                <div style="font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 6px;">
+                  Other active delivery order(s) going to this exact home address (batch-eligible):
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                  ${(o.shared_address_alert.peers || []).map(p => `
+                    <button type="button" onclick="viewOrderDetails(${Number(p.order_id)})" style="background: rgba(0,0,0,0.3); border: 1px solid rgba(192, 132, 252, 0.55); color: #f3e8ff; padding: 4px 10px; border-radius: 999px; font-size: 0.76rem; font-weight: 700; cursor: pointer;">
+                      #${escapeHtml(p.order_number)} — ${escapeHtml(p.customer_name || 'Customer')} (${escapeHtml(p.status || 'active')}) ↗
+                    </button>
+                  `).join('')}
+                </div>
               </div>
             ` : ''}
           `}

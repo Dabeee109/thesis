@@ -9,6 +9,7 @@ const fareEngine = require('../services/fareEngine');
 const { broadcastSSE } = require('../services/notificationService');
 const orderService = require('../services/orderService');
 const systemSettingsService = require('../services/systemSettingsService');
+const { detectSharedHomeAddresses } = require('../services/sharedAddressDetector');
 
 /**
  * Get all active and recent deliveries
@@ -20,6 +21,8 @@ async function getDeliveries(req, res) {
         d.*,
         o.order_number,
         o.total_amount,
+        o.customer_id,
+        o.order_type,
         o.delivery_address,
         o.customer_notes,
         CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, '')) AS customer_name,
@@ -198,6 +201,8 @@ async function getActiveRiderOrders(req, res) {
         o.order_type AS dining_mode,
         o.status AS order_status,
         o.total_amount,
+        o.customer_id,
+        o.order_type,
         o.delivery_address,
         COALESCE(o.customer_lat, d.customer_lat) AS customer_lat,
         COALESCE(o.customer_lng, d.customer_lng) AS customer_lng,
@@ -247,6 +252,9 @@ async function getActiveRiderOrders(req, res) {
         raw_status: ord.order_status
       };
     });
+
+    // Annotate active rider orders that share the same drop-off address across multiple users
+    detectSharedHomeAddresses(formattedOrders);
 
     return res.json({
       success: true,
@@ -330,6 +338,8 @@ async function getRiderHistory(req, res) {
         o.order_type AS dining_mode,
         o.status AS order_status,
         o.total_amount,
+        o.customer_id,
+        o.order_type,
         o.delivery_address,
         COALESCE(o.customer_lat, d.customer_lat) AS customer_lat,
         COALESCE(o.customer_lng, d.customer_lng) AS customer_lng,
