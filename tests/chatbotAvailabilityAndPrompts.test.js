@@ -296,6 +296,46 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.strictEqual(nlpEngine.isExplicitCheckoutRequest('wag muna checkout'), false);
   });
 
+  await t.test('9. 1-letter typo ("pa order nga ako ng isang biscoff chessecake") adds Biscoff Cheesecake, and "Cash po" / "Gcash po" in AWAITING_PAYMENT_MODE show Order Summary (never Payment FAQ)', async () => {
+    // 9a. 1-letter typo order -> matches Biscoff Cheesecake and adds to cart!
+    clearSent();
+    const typoPsid = 'TEST_TYPO_BISCOFF_1';
+    const typoSession = await getSession(typoPsid);
+    typoSession.cart = [];
+    const typoRes = await nlpEngine.handleEmergencyBaristaFallback(typoPsid, typoSession, 'pa order nga ako ng isang biscoff chessecake');
+    assert.ok(typoSession.cart.length > 0, 'Biscoff Cheesecake must be added to cart despite 1-letter typo');
+    assert.match(typoSession.cart[0].name, /Biscoff Cheesecake/i);
+    assert.doesNotMatch(typoRes.replyLog || '', /wala po kaming/i, 'Must NOT say wala po kaming biscoff chessecake');
+
+    // Verify "latte" STILL never falsely matches "Platter A"
+    const latteStillBlocked = await nlpEngine.checkLiveProductAvailability('Meron ba kayong latte?');
+    assert.strictEqual(latteStillBlocked.found, false);
+
+    // 9b. "Cash po" in AWAITING_PAYMENT_MODE -> sets Cash & advances to Order Summary (never Payment FAQ!)
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+    for (const [replyPhrase, expectedMode] of [['Cash po', 'Cash'], ['Gcash po', 'GCash']]) {
+      clearSent();
+      const payPsid = `TEST_PAYMODE_${expectedMode}_${Date.now()}`;
+      const paySession = await getSession(payPsid);
+      paySession.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+      paySession.dining_mode = 'Pick-up';
+      paySession.orderType = 'pickup';
+      paySession.customer_name = 'Francis';
+      paySession.contact_number = '09281762895';
+      paySession.phone_number = '09281762895';
+      paySession.arriving_time = '9:30 PM';
+      paySession.payment_mode = null;
+      paySession.state = 'AWAITING_PAYMENT_MODE';
+      paySession.current_step = 'AWAITING_PAYMENT_MODE';
+      paySession.checkout_step = 'AWAITING_PAYMENT_MODE';
+
+      const payRes = await nlpEngine.handleEmergencyBaristaFallback(payPsid, paySession, replyPhrase);
+      assert.strictEqual(paySession.payment_mode, expectedMode, `Must set payment_mode=${expectedMode} for "${replyPhrase}"`);
+      assert.doesNotMatch(payRes.replyLog || '', /Tumatanggap po kami ng Cash/i, `Must NEVER reply with Payment FAQ for "${replyPhrase}"`);
+      assert.match(payRes.replyLog || '', /Order Summary|Biscoff Cheesecake|Francis/i, `Must advance to Order Summary for "${replyPhrase}"`);
+    }
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

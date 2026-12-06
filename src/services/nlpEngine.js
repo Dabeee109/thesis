@@ -3569,16 +3569,71 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
       });
     }
 
-    // 2. High-confidence fuzzy match (only when token lengths are comparable, prevents latte->platter)
-    if (!matchedItem && typeof findBestFuzzyMenuMatch === 'function') {
-      const fuzzy = findBestFuzzyMenuMatch(queried, itemsList);
-      if (fuzzy && fuzzy.score >= 0.82) {
-        const fNorm = normalize(fuzzy.item?.name || '');
-        const qTokens = queriedNorm.split(/\s+/).filter(Boolean);
-        const fTokens = fNorm.split(/\s+/).filter(Boolean);
-        const hasSharedStem = qTokens.some(qt => fTokens.some(ft => ft.startsWith(qt.slice(0, 3)) && Math.abs(ft.length - qt.length) <= 2));
-        if (hasSharedStem) {
-          matchedItem = fuzzy.item;
+    // 2. Smart token-level typo tolerance (matches "biscoff chessecake" -> "Biscoff Cheesecake" & "caramel machiato" -> "Caramel Macchiato"
+    //    while strictly blocking false substring/different-word matches like "latte" -> "Platter A" or "chicken feet" -> "Chicken Meal")
+    let matchedViaTypo = false;
+    if (!matchedItem && queriedNorm.length >= 4) {
+      const calcLevenshtein = (a, b) => {
+        if (a === b) return 0;
+        if (!a.length) return b.length;
+        if (!b.length) return a.length;
+        const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+        for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+        for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+        for (let i = 1; i <= a.length; i++) {
+          for (let j = 1; j <= b.length; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+          }
+        }
+        return dp[a.length][b.length];
+      };
+
+      const qTokens = queriedNorm.split(/\s+/).filter(t => t.length >= 2);
+      if (qTokens.length > 0) {
+        let bestCandidate = null;
+        let bestTotalDist = Infinity;
+        for (const candidate of itemsList) {
+          const iTokens = normalize(candidate.name).split(/\s+/).filter(t => t.length >= 2);
+          if (iTokens.length === 0) continue;
+          const used = new Set();
+          let totalDist = 0;
+          let allMatched = true;
+          for (const qt of qTokens) {
+            let bestTokIdx = -1;
+            let bestTokDist = Infinity;
+            const maxDist = qt.length >= 7 ? 2 : (qt.length >= 4 ? 1 : 0);
+            for (let idx = 0; idx < iTokens.length; idx++) {
+              if (used.has(idx)) continue;
+              const it = iTokens[idx];
+              if (qt === it) {
+                bestTokIdx = idx;
+                bestTokDist = 0;
+                break;
+              }
+              if (maxDist > 0 && qt[0] === it[0] && Math.abs(qt.length - it.length) <= maxDist) {
+                const d = calcLevenshtein(qt, it);
+                if (d <= maxDist && d < bestTokDist) {
+                  bestTokDist = d;
+                  bestTokIdx = idx;
+                }
+              }
+            }
+            if (bestTokIdx === -1) {
+              allMatched = false;
+              break;
+            }
+            used.add(bestTokIdx);
+            totalDist += bestTokDist;
+          }
+          if (allMatched && totalDist < bestTotalDist) {
+            bestTotalDist = totalDist;
+            bestCandidate = candidate;
+          }
+        }
+        if (bestCandidate) {
+          matchedItem = bestCandidate;
+          matchedViaTypo = bestTotalDist > 0;
         }
       }
     }
@@ -3626,6 +3681,7 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
           found: true,
           available: true,
           isOrderPhrase,
+          matchedViaTypo,
           item: matchedItem,
           queriedProduct: queried,
           reply: `Opo! Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
@@ -3747,12 +3803,22 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     };
   }
 
-  // 0b2. Structured Checkout Customer Info Safety Net (never misclassify Name/Phone/Arriving time form as Store Hours!)
+  // 0b2. Structured Checkout Customer Info, Payment Mode & Order Summary Safety Net
+  // Never misclassify Name/Phone/Arriving time form as Store Hours or "Cash po"/"Gcash po" as Payment FAQ!
   const hasCheckoutForm = (
     /(?:name|pangalan)\s*[:=-]/i.test(rawText) &&
     (/(?:phone|contact|mobile|cellphone|number)\s*[:=-]/i.test(rawText) || /\b09\d{9}\b/.test(rawText))
   );
-  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
+  const isPaymentModePending = ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session?.state) ||
+    ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session?.current_step) ||
+    ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session?.checkout_step);
+  const isPaymentModeAnswer = isPaymentModePending &&
+    /PAYMENT_GCASH|PAYMENT_CASH|\b(?:gcash|g-?cash|xendit|maya|online|e-?wallet|cash|cod|kaliwaan|abono)\b/i.test(rawText);
+  const isSummaryConfirmPending = session?.state === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
+    session?.current_step === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
+    session?.checkout_step === 'AWAITING_ORDER_SUMMARY_CONFIRM';
+
+  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || isPaymentModeAnswer || isSummaryConfirmPending || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
     if (hasCheckoutForm) {
       session.state = 'COLLECTING_CUSTOMER_INFO';
       session.current_step = 'COLLECTING_CUSTOMER_INFO';
@@ -3762,12 +3828,20 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     return await handleTextInput(psid, session, rawText, { skipAiGateway: true });
   }
 
-  // 0c. Live Product Availability & Direct Order Item Check ("May hollowblocks?", "pa order po ng isang latte", "isang latte", "pa order ng 1 Classic Burger")
+  // 0c. Live Product Availability & Direct Order Item Check ("May hollowblocks?", "pa order po ng isang latte", "pa order ng 1 biscoff chessecake")
   const availCheck = await checkLiveProductAvailability(rawText, { allowOrderPhrases: true });
   if (availCheck) {
     // If customer directly ordered an AVAILABLE real menu item, route it straight to handleOrderItemText so it adds to cart!
     if (availCheck.isOrderPhrase && availCheck.found && availCheck.available) {
-      const orderAttempt = await handleOrderItemText(psid, session, rawText, { intent: 'ORDER_ITEM', confidence: 0.9, entities: {} });
+      let orderInputText = rawText;
+      if (availCheck.matchedViaTypo && availCheck.item && availCheck.item.name) {
+        const digitQty = rawText.match(/\b(\d{1,2})\s*x?\b/i);
+        const wordQtyMap = { isang: 1, isa: 1, one: 1, dalawang: 2, dalawa: 2, two: 2, tatlong: 3, tatlo: 3, three: 3, apat: 4, four: 4, limang: 5, lima: 5, five: 5 };
+        const wordQtyMatch = rawText.toLowerCase().match(/\b(isang|isa|one|dalawang|dalawa|two|tatlong|tatlo|three|apat|four|limang|lima|five)\b/);
+        const resolvedQty = digitQty ? parseInt(digitQty[1], 10) : (wordQtyMatch ? wordQtyMap[wordQtyMatch[1]] : 1);
+        orderInputText = `${resolvedQty} ${availCheck.item.name}`;
+      }
+      const orderAttempt = await handleOrderItemText(psid, session, orderInputText, { intent: 'ORDER_ITEM', confidence: 0.9, entities: {} });
       if (orderAttempt && orderAttempt.intent !== 'FALLBACK' && orderAttempt.intent !== 'AI_EMERGENCY_BARISTA_FALLBACK') {
         return orderAttempt;
       }
@@ -4176,6 +4250,18 @@ async function handleTextInput(psid, session, rawText, options = {}) {
      /^ADDON_/i.test(rawText)) &&
     !/\b(?:add|pa[- ]?add|i-?add|dagdag|idagdag|isama|pabili|order|kunin|kuha)\s+(?:ng|nang|ako|ng\s*isang|isang|\d+)\b/i.test(rawText);
 
+  const isPaymentModeStateReply = (
+    ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session.state) ||
+    ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session.current_step) ||
+    ['AWAITING_PAYMENT_MODE', 'AWAITING_PAYMENT'].includes(session.checkout_step)
+  ) && /PAYMENT_GCASH|PAYMENT_CASH|\b(?:gcash|g-?cash|xendit|maya|online|e-?wallet|cash|cod|kaliwaan|abono)\b/i.test(rawText);
+
+  const isOrderSummaryConfirmReply = (
+    session.state === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
+    session.current_step === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
+    session.checkout_step === 'AWAITING_ORDER_SUMMARY_CONFIRM'
+  ) && /\b(?:yes|oo|opo|sige|cge|confirm|confirmed|tama|okay|ok|proceed|go|place\s*order|order\s*na|edit|palitan|change|baguhin|mali|no|hindi|patingin|summary|resibo)\b/i.test(norm);
+
   const isViewCartDeterministic = isExplicitViewCartRequest(rawText, norm) &&
     session.state !== 'AWAITING_ORDER_SUMMARY_CONFIRM' &&
     session.current_step !== 'AWAITING_ORDER_SUMMARY_CONFIRM';
@@ -4207,6 +4293,8 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     isDiscountStateReply ||
     isBoundaryStateReply ||
     isAddonStateReply ||
+    isPaymentModeStateReply ||
+    isOrderSummaryConfirmReply ||
     isViewCartDeterministic ||
     isCheckoutDeterministic ||
     isStructuredCheckoutReply;
@@ -5684,7 +5772,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     session.current_step === 'AWAITING_PAYMENT_MODE' ||
     session.checkout_step === 'AWAITING_PAYMENT_MODE'
   ) {
-    const isGcash = /PAYMENT_GCASH|\b(?:gcash|g-?cash|online|e-?wallet)\b/i.test(rawText);
+    const isGcash = /PAYMENT_GCASH|\b(?:gcash|g-?cash|xendit|maya|online|e-?wallet)\b/i.test(rawText);
     const isCash = /PAYMENT_CASH|\b(?:cash|cod|kaliwaan|abono)\b/i.test(rawText);
     if (isGcash || isCash) {
       session.payment_mode = isGcash ? 'GCash' : 'Cash';
