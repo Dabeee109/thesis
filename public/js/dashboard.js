@@ -4122,7 +4122,7 @@ async function openShippingFeesModal() {
   if (tbodyEl) {
     tbodyEl.innerHTML = `
       <tr>
-        <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted);">
+        <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted);">
           Loading Shipping / Rider's Fees breakdown...
         </td>
       </tr>
@@ -4160,7 +4160,7 @@ async function openShippingFeesModal() {
       if (txList.length === 0) {
         tbodyEl.innerHTML = `
           <tr>
-            <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted);">
+            <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted);">
               No orders with Shipping / Rider's Fees found for the active filters.
             </td>
           </tr>
@@ -4190,7 +4190,6 @@ async function openShippingFeesModal() {
             <td><strong>${escapeHtml(tx.customer_name || 'Walk-in / Customer')}</strong></td>
             <td>${renderReportPaymentBadge(tx.payment_method)}</td>
             <td><span class="badge badge-${escapeHtml(tx.status || 'pending')}">${escapeHtml(tx.status || 'pending')}</span></td>
-            <td style="text-align: right; color: var(--text-secondary);">${formatPhpCurrency(tx.total_amount || 0)}</td>
             <td style="text-align: right;"><strong style="color: #93c5fd; font-size: 0.95rem;">${formatPhpCurrency(tx.delivery_fee || 0)}</strong></td>
           `;
           tbodyEl.appendChild(tr);
@@ -4202,7 +4201,7 @@ async function openShippingFeesModal() {
     if (tbodyEl) {
       tbodyEl.innerHTML = `
         <tr>
-          <td colspan="7" style="text-align: center; padding: 24px; color: #f87171;">
+          <td colspan="6" style="text-align: center; padding: 24px; color: #f87171;">
             Failed to load shipping fees: ${escapeHtml(err.message || 'Unknown error')}
           </td>
         </tr>
