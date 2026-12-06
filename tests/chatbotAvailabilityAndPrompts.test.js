@@ -336,6 +336,58 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     }
   });
 
+  await t.test('10. NCR geocoding rejects out-of-NCR Visayas coordinates for "79 quezon st, Tondo manila, metromanila" + "angels burger", and retrying "Address: ..." in AWAITING_BOUNDARY_PICKUP_SWITCH never replies with Store Hours', async () => {
+    const fareEngine = require('../src/services/fareEngine');
+
+    // 10a. Mock Nominatim returning a bogus Cebu/Visayas result (~576 km away) for "angels burger"
+    const seenQueries = [];
+    const mockHttp = {
+      async get(url, cfg) {
+        seenQueries.push(cfg.params.q);
+        // Simulate bogus Visayas match for generic chain landmark
+        if (/angels burger/i.test(cfg.params.q)) {
+          return {
+            data: [{
+              lat: '10.3157',
+              lon: '123.8854',
+              display_name: "Angel's Burger, Cebu City, Philippines"
+            }]
+          };
+        }
+        return { data: [] };
+      }
+    };
+
+    const geo = await fareEngine.geocodeAddressWithLandmark(
+      '79 quezon st, Tondo manila, metromanila',
+      'angels burger',
+      { httpClient: mockHttp }
+    );
+    assert.ok(seenQueries.some(q => /Metro Manila/i.test(q)), 'Must normalize "metromanila" to "Metro Manila"');
+    assert.ok(seenQueries.some(q => /Tondo, Manila/i.test(q)), 'Must anchor landmark/address to Tondo, Manila');
+    assert.ok(geo.latitude >= 14.30 && geo.latitude <= 14.88, `Resolved latitude ${geo.latitude} must stay inside Greater NCR (never Visayas 10.31)`);
+    assert.ok(geo.longitude >= 120.85 && geo.longitude <= 121.25, `Resolved longitude ${geo.longitude} must stay inside Greater NCR`);
+
+    // 10b. Submitting a revised "Address: 79 Quezon St, Tondo, Manila, Metro Manila" in AWAITING_BOUNDARY_PICKUP_SWITCH via fallback must NEVER trigger Store Hours
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+    clearSent();
+    const psid = 'TEST_BOUNDARY_RETRY_1';
+    const session = await getSession(psid);
+    session.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+    session.dining_mode = 'Delivery';
+    session.orderType = 'delivery';
+    session.customer_name = 'James';
+    session.contact_number = '09929049723';
+    session.phone_number = '09929049723';
+    session.state = 'AWAITING_BOUNDARY_PICKUP_SWITCH';
+    session.current_step = 'AWAITING_BOUNDARY_PICKUP_SWITCH';
+    session.checkout_step = 'AWAITING_BOUNDARY_PICKUP_SWITCH';
+
+    const retryText = 'Address: 79 Quezon St, Tondo, Manila, Metro Manila\nlandmark ay sa angels burger';
+    const retryRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, retryText);
+    assert.doesNotMatch(retryRes.replyLog || '', /operating hours|bukas po ang/i, 'Revised delivery address must NEVER trigger Store Hours reply');
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

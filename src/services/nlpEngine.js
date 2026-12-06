@@ -3817,8 +3817,17 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
   const isSummaryConfirmPending = session?.state === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
     session?.current_step === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
     session?.checkout_step === 'AWAITING_ORDER_SUMMARY_CONFIRM';
+  const isBoundaryPending = ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.state) ||
+    ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.current_step) ||
+    ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.checkout_step);
+  const isBoundaryActionOrAddress = isBoundaryPending && (
+    /(?:address|landmark)\s*[:=-]/i.test(rawText) ||
+    isLikelyAddress(rawText) ||
+    /\b(?:delivery\s*pa\s*(?:din|rin)|palitan|change|ibahin|switch|pick[\s-]*up|pickup|cancel|wag\s*na|ayoko|yes|oo|opo|sige)\b/i.test(norm) ||
+    isThirdPartyDeliveryInsistence(rawText)
+  );
 
-  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || isPaymentModeAnswer || isSummaryConfirmPending || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
+  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || isPaymentModeAnswer || isSummaryConfirmPending || isBoundaryActionOrAddress || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
     if (hasCheckoutForm) {
       session.state = 'COLLECTING_CUSTOMER_INFO';
       session.current_step = 'COLLECTING_CUSTOMER_INFO';
@@ -3861,7 +3870,7 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     replyText = 'Opo! Tumatanggap po kami ng Cash (COD / Pickup), Personal GCash, at Xendit Online Payment (Cards, Maya, GCash, Online Banking) sa Diner\'s Cafe. Ano po ang nais ninyong orderin mula sa ating menu?';
   }
   // 2. Store Hours / Open-Closed Status / Location / Contact inquiry (100% live client settings)
-  else if (/(?:saan|location|address|pwesto|oras|bukas|open|sarado|closed|hours|contact\s*(?:us|info|number|details)|store\s*number|phone\s*number\s*(?:nyo|niyo|ninyo)|telepono)/i.test(norm)) {
+  else if (/(?:\b(?:saan|location|pwesto|oras|bukas|open|sarado|closed|hours|telepono)\b|\b(?:store|cafe|shop|inyong|nyo|niyo)\s+address\b|\baddress\s+(?:nyo|niyo|ninyo)\b|\bcontact\s*(?:us|info|number|details)\b|\bstore\s*number\b|\bphone\s*number\s*(?:nyo|niyo|ninyo)\b)/i.test(norm) && !/^\s*address\s*[:=-]/i.test(rawText)) {
     try { await systemSettingsService.getSystemSettings(); } catch (_) {}
     const storeSchedule = systemSettingsService.isStoreOpen();
     const storeSettings = await storeSettingsService.getStoreSettings();
@@ -4242,8 +4251,16 @@ async function handleTextInput(psid, session, rawText, options = {}) {
   const isDiscountStateReply = ['AWAITING_DISCOUNT_CONFIRMATION', 'AWAITING_DISCOUNT_PROOF'].includes(session.state) &&
     /\b(?:wala|walaw|walaa|wla|wala\s*po|meron|mayroon|none|senior|pwd|id|skip|pass|ayaw|wag\s*na|oo\s*pala|wala\s*nga)\b/i.test(norm);
 
-  const isBoundaryStateReply = ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session.state) &&
-    (/\b(?:delivery\s*pa\s*(?:din|rin)|palitan|change|ibahin|switch|pick[\s-]*up|pickup|cancel|wag\s*na|ayoko)\b/i.test(norm) || isThirdPartyDeliveryInsistence(rawText));
+  const isBoundaryStateReply = (
+    ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session.state) ||
+    ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session.checkout_step) ||
+    ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session.current_step)
+  ) && (
+    /(?:address|landmark)\s*[:=-]/i.test(rawText) ||
+    isLikelyAddress(rawText) ||
+    /\b(?:delivery\s*pa\s*(?:din|rin)|palitan|change|ibahin|switch|pick[\s-]*up|pickup|cancel|wag\s*na|ayoko|yes|oo|opo|sige)\b/i.test(norm) ||
+    isThirdPartyDeliveryInsistence(rawText)
+  );
 
   const isAddonStateReply = ['AWAITING_DRINK_ADDON'].includes(session.state) &&
     (/\b(?:wala|walaw|walaa|wla|wala\s*po|no|none|skip|ayaw|wag|huwag|wag\s*na|huwag\s*na|hindi|plain|only|no\s*thanks|pass|ayoko|ayaw\s*ko|wala\s*na|ayan\s*lang|pearls?|tapioca|sago|nata|cream\s*cheese|coffee\s*jelly|pudding|oreo)\b/i.test(norm) ||
@@ -5274,6 +5291,18 @@ async function handleTextInput(psid, session, rawText, options = {}) {
       await sendTextMessage(psid, escapeMsg);
       return { intent: 'CHECKOUT_ESCAPE_SUCCESS', confidence: 1.0, replyLog: escapeMsg };
     } else {
+      const parsedBoundaryRetry = parseCustomerInfo(rawText, 'Delivery');
+      const providedNewAddress = Boolean(
+        /(?:address|landmark)\s*[:=-]/i.test(rawText) ||
+        (parsedBoundaryRetry.address && parsedBoundaryRetry.address.length >= 8) ||
+        (isLikelyAddress(rawText) && !/\b(?:palitan|change|ibahin|bagong\s*address)\b/i.test(norm))
+      );
+      if (providedNewAddress) {
+        const retryAddr = parsedBoundaryRetry.address || rawText.trim();
+        const retryLandmark = parsedBoundaryRetry.landmark || session.landmark || '';
+        return await resolveDeliveryAddressAndFare(psid, session, retryAddr, retryLandmark);
+      }
+
       session.state = 'AWAITING_ADDRESS_RETRY';
       session.current_step = 'AWAITING_ADDRESS_RETRY';
       session.checkout_step = 'AWAITING_ADDRESS_RETRY';

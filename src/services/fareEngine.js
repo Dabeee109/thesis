@@ -92,13 +92,20 @@ async function queryNominatim(q, options = {}) {
   const httpClient = options.httpClient || axios;
   const timeoutMs = options.timeoutMs || 5000;
 
+  const params = {
+    q,
+    format: 'json',
+    limit: 1,
+    addressdetails: 1,
+    countrycodes: 'ph',
+    viewbox: '120.85,14.85,121.20,14.35'
+  };
+  if (options.bounded) {
+    params.bounded = 1;
+  }
+
   const response = await httpClient.get(NOMINATIM_SEARCH_URL, {
-    params: {
-      q,
-      format: 'json',
-      limit: 1,
-      addressdetails: 1
-    },
+    params,
     headers: {
       'User-Agent': OSM_USER_AGENT,
       Accept: 'application/json'
@@ -157,8 +164,26 @@ const KNOWN_NCR_AREAS = [
  * @param {Object} [options]
  * @returns {Promise<{ latitude: number, longitude: number, displayName: string, queryUsed: string }>}
  */
+function normalizeAddressTypos(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^(?:address|delivery\s*address)\s*[:=-]\s*/i, '')
+    .replace(/\bmetro[\s-]*manila\b/gi, 'Metro Manila')
+    .replace(/\bquezon[\s-]*city\b/gi, 'Quezon City')
+    .replace(/\btondo\s+manila\b/gi, 'Tondo, Manila')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isWithinGreaterNcrBounds(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= 14.30 && lat <= 14.88 &&
+    lng >= 120.85 && lng <= 121.25;
+}
+
 async function geocodeAddressWithLandmark(address, landmark = '', options = {}) {
-  const cleanAddr = isPlaceholderLocation(address) ? '' : String(address).trim();
+  const cleanAddr = isPlaceholderLocation(address) ? '' : normalizeAddressTypos(address);
   const cleanLandmark = isPlaceholderLocation(landmark) ? '' : String(landmark).trim();
 
   if (!cleanAddr && !cleanLandmark) {
@@ -180,24 +205,46 @@ async function geocodeAddressWithLandmark(address, landmark = '', options = {}) 
     };
   }
 
+  const explicitNcrArea = KNOWN_NCR_AREAS.find(a => a.pattern.test(cleanAddr));
+  const isExplicitNcr = Boolean(explicitNcrArea || /\b(?:metro\s*manila|manila|ncr)\b/i.test(cleanAddr));
+
   const attempts = [];
   if (cleanAddr && cleanLandmark) {
     attempts.push(appendPhilippinesSuffix(`${cleanAddr}, near ${cleanLandmark}`));
   }
   if (cleanAddr) {
     attempts.push(appendPhilippinesSuffix(cleanAddr));
+    // OSM frequently maps the street without exact house numbers (e.g. "79 Quezon St, Tondo, Manila" -> "Quezon St, Tondo, Manila")
+    if (isExplicitNcr) {
+      const withoutHouseNum = cleanAddr.replace(/^(?:#|no\.?\s*)?\d+[a-z]?(?:-\d+)?\s+/i, '').trim();
+      if (withoutHouseNum && withoutHouseNum !== cleanAddr) {
+        attempts.push(appendPhilippinesSuffix(withoutHouseNum));
+      }
+    }
   }
   if (cleanLandmark) {
-    attempts.push(appendPhilippinesSuffix(cleanLandmark));
+    // Anchor generic chain landmarks (e.g. "angels burger") to the customer's NCR district so OSM never resolves Visayas/Mindanao branches
+    if (isExplicitNcr && explicitNcrArea) {
+      attempts.push(appendPhilippinesSuffix(`${cleanLandmark}, ${explicitNcrArea.name}`));
+    } else if (isExplicitNcr) {
+      attempts.push(appendPhilippinesSuffix(`${cleanLandmark}, Metro Manila`));
+    } else {
+      attempts.push(appendPhilippinesSuffix(cleanLandmark));
+    }
   }
 
   // Deduplicate attempts while preserving order
   const uniqueAttempts = [...new Set(attempts.filter(Boolean))];
+  const queryOpts = isExplicitNcr ? { ...options, bounded: true } : options;
 
   for (const queryStr of uniqueAttempts) {
     try {
-      const coords = await queryNominatim(queryStr, options);
+      const coords = await queryNominatim(queryStr, queryOpts);
       if (coords) {
+        if (isExplicitNcr && !isWithinGreaterNcrBounds(coords.latitude, coords.longitude)) {
+          console.warn(`[fareEngine] Rejected out-of-NCR geocode (${coords.latitude}, ${coords.longitude}) for NCR address "${cleanAddr}"`);
+          continue;
+        }
         return coords;
       }
     } catch (reqErr) {
