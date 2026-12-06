@@ -147,9 +147,14 @@ test('Reports & Business Analytics Multi-Dimensional Filters Suite', async (t) =
     assert.ok(html.includes('id="report-kpi-food-revenue"'));
     assert.ok(html.includes('id="report-transactions-tbody"'));
     assert.ok(html.includes('id="th-report-delivery-fee"'));
+    assert.ok(html.includes('onclick="openShippingFeesModal()"'));
+    assert.ok(html.includes('id="modal-shipping-fees-breakdown"'));
+    assert.ok(html.includes('id="shipping-fees-tbody"'));
 
     assert.ok(js.includes('function applyReportFilters'));
     assert.ok(js.includes('function resetReportFilters'));
+    assert.ok(js.includes('async function openShippingFeesModal'));
+    assert.ok(js.includes('function jumpToShippingFeesLedger'));
     assert.ok(js.includes("queryParams.set('payment_mode'"));
     assert.ok(js.includes("queryParams.set('fee_type'"));
     assert.ok(js.includes("queryParams.set('dining_mode'"));

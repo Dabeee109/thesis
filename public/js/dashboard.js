@@ -4098,10 +4098,138 @@ async function openPaymentMethodModal(method) {
   }
 }
 
+async function openShippingFeesModal() {
+  const startInput = document.getElementById('report-start-date');
+  const endInput = document.getElementById('report-end-date');
+  const startDate = startInput ? (startInput.value || '').trim() : activeReportStartDate;
+  const endDate = endInput ? (endInput.value || '').trim() : activeReportEndDate;
+  const paymentMode = activeReportPaymentMode || 'all';
+  const diningMode = activeReportDiningMode || 'all';
+
+  const filterLabelEl = document.getElementById('shipping-fees-filter-label');
+  const tbodyEl = document.getElementById('shipping-fees-tbody');
+  const countEl = document.getElementById('shipping-fees-total-count');
+  const amountEl = document.getElementById('shipping-fees-total-amount');
+
+  const payLabels = { all: 'All Payments', cash: 'Cash', gcash: 'GCash', xendit: 'Xendit' };
+  const modeLabels = { all: 'All Modes', delivery: 'Delivery', pickup: 'Pick-up / Take-out', 'dine-in': 'Dine-in' };
+
+  if (filterLabelEl) {
+    filterLabelEl.textContent = `Filters: ${formatReportRangeLabel(startDate, endDate)} • ${payLabels[paymentMode] || paymentMode} • ${modeLabels[diningMode] || diningMode}`;
+  }
+  if (countEl) countEl.textContent = '…';
+  if (amountEl) amountEl.textContent = '₱0.00';
+  if (tbodyEl) {
+    tbodyEl.innerHTML = `
+      <tr>
+        <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted);">
+          Loading Shipping / Rider's Fees breakdown...
+        </td>
+      </tr>
+    `;
+  }
+
+  openModal('modal-shipping-fees-breakdown');
+
+  try {
+    const params = new URLSearchParams();
+    params.set('fee_type', 'delivery');
+    if (startDate) params.set('startDate', startDate);
+    if (endDate) params.set('endDate', endDate);
+    if (paymentMode && paymentMode !== 'all') params.set('payment_mode', paymentMode);
+    if (diningMode && diningMode !== 'all') params.set('dining_mode', diningMode);
+
+    const res = await API.get(`/reports/sales?${params.toString()}`);
+    if (!res || !res.success) {
+      throw new Error((res && (res.message || res.error)) || 'Failed to load shipping fees breakdown.');
+    }
+
+    const txList = (Array.isArray(res.transactions) ? res.transactions : [])
+      .filter(tx => Number(tx.delivery_fee || 0) > 0);
+    const totalFees = Number(
+      res.overall && res.overall.delivery_sales !== undefined
+        ? res.overall.delivery_sales
+        : txList.reduce((acc, tx) => acc + Number(tx.delivery_fee || 0), 0)
+    );
+
+    if (countEl) countEl.textContent = String(txList.length);
+    if (amountEl) amountEl.textContent = formatPhpCurrency(totalFees);
+
+    if (tbodyEl) {
+      tbodyEl.innerHTML = '';
+      if (txList.length === 0) {
+        tbodyEl.innerHTML = `
+          <tr>
+            <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted);">
+              No orders with Shipping / Rider's Fees found for the active filters.
+            </td>
+          </tr>
+        `;
+      } else {
+        txList.forEach(tx => {
+          const orderNum = tx.order_number
+            ? (String(tx.order_number).startsWith('#') ? String(tx.order_number) : `#${tx.order_number}`)
+            : `#${tx.id || ''}`;
+          const createdStr = tx.created_at
+            ? new Date(tx.created_at).toLocaleString('en-PH', {
+                month: 'short',
+                day: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : '—';
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>
+              <button type="button" onclick="closeModal('modal-shipping-fees-breakdown'); viewOrderDetails(${Number(tx.id)});" style="background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(147, 197, 253, 0.4); color: #93c5fd; font-weight: 800; font-size: 0.8rem; padding: 4px 9px; border-radius: 6px; cursor: pointer;" title="Click to inspect full order details">
+                ${escapeHtml(orderNum)}
+              </button>
+            </td>
+            <td style="font-size: 0.82rem; color: var(--text-secondary); white-space: nowrap;">${escapeHtml(createdStr)}</td>
+            <td><strong>${escapeHtml(tx.customer_name || 'Walk-in / Customer')}</strong></td>
+            <td>${renderReportPaymentBadge(tx.payment_method)}</td>
+            <td><span class="badge badge-${escapeHtml(tx.status || 'pending')}">${escapeHtml(tx.status || 'pending')}</span></td>
+            <td style="text-align: right; color: var(--text-secondary);">${formatPhpCurrency(tx.total_amount || 0)}</td>
+            <td style="text-align: right;"><strong style="color: #93c5fd; font-size: 0.95rem;">${formatPhpCurrency(tx.delivery_fee || 0)}</strong></td>
+          `;
+          tbodyEl.appendChild(tr);
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Open shipping fees modal error:', err);
+    if (tbodyEl) {
+      tbodyEl.innerHTML = `
+        <tr>
+          <td colspan="7" style="text-align: center; padding: 24px; color: #f87171;">
+            Failed to load shipping fees: ${escapeHtml(err.message || 'Unknown error')}
+          </td>
+        </tr>
+      `;
+    }
+  }
+}
+
+function jumpToShippingFeesLedger() {
+  closeModal('modal-shipping-fees-breakdown');
+  const feeSel = document.getElementById('report-filter-fee-type');
+  if (feeSel && feeSel.value !== 'delivery') {
+    feeSel.value = 'delivery';
+    applyReportFilters();
+  }
+  const ledgerEl = document.getElementById('report-transactions-card');
+  if (ledgerEl) {
+    ledgerEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
 window.handleReportDateChange = handleReportDateChange;
 window.setReportDatePreset = setReportDatePreset;
 window.applyReportDateFilter = applyReportDateFilter;
 window.openPaymentMethodModal = openPaymentMethodModal;
+window.openShippingFeesModal = openShippingFeesModal;
+window.jumpToShippingFeesLedger = jumpToShippingFeesLedger;
 
 // ----------------------------------------------------------------------------
 // 8. Chatbot & AI Logs
