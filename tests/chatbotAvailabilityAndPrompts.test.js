@@ -188,6 +188,43 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.match(openReply.replyLog, /10:00 PM/i);
   });
 
+  await t.test('6. Drink ordering confirms added item before add-ons prompt, and "Patingin po ng cart" / "patingin po ako ng cart" show cart instead of generic greeting', async () => {
+    clearSent();
+    const psid = 'TEST_CART_VIEW_FIX_1';
+    const session = await getSession(psid);
+    session.cart = [];
+    session.dining_mode = null;
+    session.orderType = null;
+    session.state = 'ORDERING';
+
+    // Step 1: Order Biscoff Cheesecake -> must confirm item name & price before add-ons prompt
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+    assert.ok(biscoffRows.length > 0, 'Biscoff item must exist in seeded menu');
+    const addonPrompt = await nlpEngine.promptDrinkAddons(psid, session, biscoffRows[0], 1);
+    assert.match(addonPrompt, /Naidagdag na po ang 1x Biscoff Cheesecake/i);
+    assert.match(addonPrompt, /₱169\.00/);
+    assert.match(addonPrompt, /Nais niyo po ba itong lagyan ng Add-ons/i);
+
+    // Step 2: Decline add-ons with "Wala po" -> enters AWAITING_DINING_MODE
+    await nlpEngine.handleAddonSelection(psid, session, 'Wala po');
+    assert.strictEqual(session.state, 'AWAITING_DINING_MODE');
+    assert.strictEqual(session.cart.length, 1);
+
+    // Step 3: Ask "Patingin po ng cart" while in AWAITING_DINING_MODE -> MUST show cart, NEVER generic greeting
+    clearSent();
+    const viewRes1 = await nlpEngine.handleTextInput(psid, session, 'Patingin po ng cart');
+    assert.strictEqual(viewRes1.intent, 'VIEW_CART');
+    assert.match(viewRes1.replyLog, /Biscoff Cheesecake/i);
+    assert.doesNotMatch(viewRes1.replyLog, /Nandito po ako upang tulungan/i);
+
+    // Step 4: Ask "patingin po ako ng cart" via emergency fallback -> MUST also show cart
+    clearSent();
+    const viewRes2 = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'patingin po ako ng cart');
+    assert.strictEqual(viewRes2.intent, 'VIEW_CART');
+    assert.match(viewRes2.replyLog, /Biscoff Cheesecake/i);
+    assert.doesNotMatch(viewRes2.replyLog, /Nandito po ako upang tulungan/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

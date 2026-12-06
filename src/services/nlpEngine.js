@@ -2540,6 +2540,12 @@ async function handleMessageEventUnlocked(psid, incomingText = '', payload = nul
             return { intent: 'BROWSE_MENU_CLOSED', confidence: 1.0, replyLog: preMenuNote };
           }
 
+          if (isExplicitViewCartRequest(text, closedNorm)) {
+            const cartReply = await renderCartSummary(psid, session);
+            await saveSession(session);
+            return { intent: 'VIEW_CART', confidence: 1.0, replyLog: cartReply || 'Viewed cart' };
+          }
+
           const availCheck = await checkLiveProductAvailability(text, { allowOrderPhrases: true });
           if (availCheck && (!availCheck.available || !availCheck.isOrderPhrase)) {
             const combinedReply = `${availCheck.reply}\n\nℹ️ Paalala po: Sarado po ang aming kitchen ngayong oras na ito (Operating Hours: ${storeSchedule.openTimeFormatted} - ${storeSchedule.closeTimeFormatted} Manila Time), pero maaari po kayong mag-advance pre-order para sa aming susunod na opening.`;
@@ -3405,6 +3411,30 @@ function isExplicitFullMenuRequest(rawText = '', normText = '') {
 }
 
 /**
+ * Detect explicit View Cart requests including natural Tagalog/Taglish variants
+ * such as "Patingin po ng cart", "patingin po ako ng cart", "ano laman ng cart ko", "patingin ako ng kart ko".
+ */
+function isExplicitViewCartRequest(rawText = '', normText = '') {
+  const raw = String(rawText || '').trim();
+  const norm = normText || normalize(raw);
+  if (!norm) return false;
+  if (/\b(?:add|pa-?add|paadd|order|pabili|pa-?order|paorder|remove|delete|alisin|tanggalin|clear|empty|reset|cancel)\b/i.test(norm)) {
+    // Allow explicit "patingin ng order ko" / "patingin po ng mga order ko" without triggering on "pa order"
+    if (/\b(?:patingin|tingin|pakita|show|view)\s+(?:nga\s+|ako\s+|po\s+|muna\s+|naman\s+|ko\s+|me\s+)*(?:ng\s+|ang\s+|sa\s+|my\s+|the\s+)*(?:mga\s+)?orders?\s+ko\b/i.test(raw)) {
+      return true;
+    }
+    return false;
+  }
+  if (['cart', 'kart', 'my cart', 'my kart', 'view cart', 'show cart', 'whats in my cart', 'kart ko', 'cart ko'].includes(norm)) {
+    return true;
+  }
+  if (/\b(?:cart|kart)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Parse polite standalone dining mode selections ("Dine in po", "Take out po", "Delivery po").
  */
 function parsePoliteDiningModeSelection(rawText = '', normText = '') {
@@ -3642,6 +3672,18 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '') {
       confidence: 1.0,
       replyLog: 'Sent live full menu',
       aiAction: 'VIEW_MENU'
+    };
+  }
+
+  // 0a2. Explicit View Cart Request ("Patingin po ng cart", "patingin po ako ng cart", "ano laman ng cart ko")
+  if (isExplicitViewCartRequest(rawText, norm)) {
+    const cartReply = await renderCartSummary(psid, session);
+    await saveSession(session);
+    return {
+      intent: 'VIEW_CART',
+      confidence: 1.0,
+      replyLog: cartReply || 'Viewed cart',
+      aiAction: 'VIEW_CART'
     };
   }
 
@@ -4082,6 +4124,10 @@ async function handleTextInput(psid, session, rawText, options = {}) {
      /^ADDON_/i.test(rawText)) &&
     !/\b(?:add|pa[- ]?add|i-?add|dagdag|idagdag|isama|pabili|order|kunin|kuha)\s+(?:ng|nang|ako|ng\s*isang|isang|\d+)\b/i.test(rawText);
 
+  const isViewCartDeterministic = isExplicitViewCartRequest(rawText, norm) &&
+    session.state !== 'AWAITING_ORDER_SUMMARY_CONFIRM' &&
+    session.current_step !== 'AWAITING_ORDER_SUMMARY_CONFIRM';
+
   const isDirectDeterministicPayload = options?.payload ||
     /^CONFIRM_/i.test(rawText) ||
     /^DISCOUNT_/i.test(rawText) ||
@@ -4089,7 +4135,8 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     isPureShortAnswer ||
     isDiscountStateReply ||
     isBoundaryStateReply ||
-    isAddonStateReply;
+    isAddonStateReply ||
+    isViewCartDeterministic;
 
   if (!isDirectDeterministicPayload && (process.env.NODE_ENV !== 'test' || global.__ENABLE_AI_SERVICE_IN_TEST__) && aiService.isAiConfigured()) {
     try {
@@ -4406,6 +4453,11 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     (session.state === 'idle' && !session.dining_mode);
 
   if (isPostResetState && !session.dining_mode) {
+    if (isExplicitViewCartRequest(rawText, norm)) {
+      const cartReply = await renderCartSummary(psid, session);
+      await saveSession(session);
+      return { intent: 'VIEW_CART', confidence: 1.0, replyLog: cartReply || 'Viewed cart' };
+    }
     const hasOrderWithDiningMode = /\b(?:pa-?order|pabili|add\s+\d+|isa|isang|dalawa|dalawang|tatlo|tatlong|burger|fries|pizza|milktea|coffee|latte|tea|wings|pasta|steak|meal|dog|nachos|nuggets|lasagna|spaghetti|carbonara|quesadilla|blast|cheesecake|frappe|drink|shake|taro|wintermelon|matcha|okinawa|caramel|vanilla|americano|cappuccino|mocha|oreo)\b/i.test(norm) ||
       /(?:isang|dalawang|tatlong|\d+x?)\s+[a-z]/i.test(norm);
     const detectedOneShotPay = /\bgcash|g-?cash\b/i.test(rawText) ? 'GCash' : (/\b(?:cash|cod)\b/i.test(rawText) ? 'Cash' : null);
@@ -5717,11 +5769,9 @@ async function handleTextInput(psid, session, rawText, options = {}) {
   }
 
   // 4. VIEW_CART (check BEFORE menu & SEND_PICTURE so "patingin ng cart" / "ano laman ng cart ko" never collides!)
-  if (
-    ['cart', 'kart', 'my cart', 'my kart', 'view cart', 'show cart', 'whats in my cart', 'kart ko', 'cart ko'].includes(norm) ||
-    (/\b(?:cart|kart)\b/i.test(norm) && !/\b(?:add|order|pabili|pa-order|remove|delete|alisin|tanggalin|clear|empty)\b/i.test(norm))
-  ) {
+  if (isExplicitViewCartRequest(rawText, norm)) {
     const cartReply = await renderCartSummary(psid, session);
+    await saveSession(session);
     return { intent: 'VIEW_CART', confidence: 1.0, replyLog: cartReply || 'Viewed cart' };
   }
 
@@ -6396,7 +6446,8 @@ async function promptDrinkAddons(psid, session, item, quantity) {
   session.current_step = 'AWAITING_DRINK_ADDON';
   await saveSession(session);
 
-  const askAddonMsg = "Nais niyo po ba itong lagyan ng Add-ons tulad ng Pearls, Nata de Coco, o Cream Cheese (+₱20 bawat isa)?";
+  const lineTotal = (drinkPrice * qty).toFixed(2);
+  const askAddonMsg = `Naidagdag na po ang ${qty}x ${baseDrink.name} (₱${lineTotal}) sa inyong cart! 🛒\n\nNais niyo po ba itong lagyan ng Add-ons tulad ng Pearls, Nata de Coco, o Cream Cheese (+₱20 bawat isa)?`;
   await sendQuickReplies(psid, askAddonMsg, [
     { title: 'Pearls (+₱20)', payload: 'ADDON_PEARLS' },
     { title: 'Nata de Coco (+₱20)', payload: 'ADDON_NATA' },
@@ -9556,6 +9607,7 @@ module.exports = {
   handleEmergencyBaristaFallback,
   checkLiveProductAvailability,
   isExplicitFullMenuRequest,
+  isExplicitViewCartRequest,
   parsePoliteDiningModeSelection,
   buildLiveStoreHoursReply
 };
