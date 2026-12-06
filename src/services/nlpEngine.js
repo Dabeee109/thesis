@@ -3435,6 +3435,29 @@ function isExplicitViewCartRequest(rawText = '', normText = '') {
 }
 
 /**
+ * Detect explicit Checkout requests including natural Tagalog/Taglish variants
+ * such as "Check out na", "Check out na kao", "Check out na ko", "mag-checkout na", "bayad na".
+ */
+function isExplicitCheckoutRequest(rawText = '', normText = '') {
+  const raw = String(rawText || '').trim();
+  const norm = normText || normalize(raw);
+  if (!norm) return false;
+  if (/\b(?:cancel|icancel|kanselahin|remove|delete|alisin|tanggalin|paano|pano|how|what|bakit|why|menu|cart|kart)\b/i.test(norm)) {
+    return false;
+  }
+  if (/\b(?:hindi\s*pa|di\s*pa|wag\s*muna|huwag\s*muna|not\s*yet|mamaya\s*na)\b/i.test(norm)) {
+    return false;
+  }
+  if (['checkout', 'check out', 'pay now', 'im done', 'thats all', 'bayad na', 'pacheckout', 'pa checkout', 'proceed to checkout'].includes(norm)) {
+    return true;
+  }
+  if (/\b(?:check[\s-]*out|pacheckout|mag[\s-]*check[\s-]*out|pa[\s-]*check[\s-]*out|proceed\s*(?:to\s*)?check[\s-]*out)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Parse polite standalone dining mode selections ("Dine in po", "Take out po", "Delivery po").
  */
 function parsePoliteDiningModeSelection(rawText = '', normText = '') {
@@ -3684,6 +3707,15 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
       confidence: 1.0,
       replyLog: cartReply || 'Viewed cart',
       aiAction: 'VIEW_CART'
+    };
+  }
+
+  // 0a3. Explicit Checkout Request ("Check out na", "Check out na kao", "checkout po", "bayad na")
+  if (isExplicitCheckoutRequest(rawText, norm)) {
+    const checkoutRes = await startCheckoutFlow(psid, session, rawText);
+    return {
+      ...(checkoutRes || { intent: 'CHECKOUT', confidence: 1.0 }),
+      aiAction: 'PROCEED_CHECKOUT'
     };
   }
 
@@ -4148,6 +4180,12 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     session.state !== 'AWAITING_ORDER_SUMMARY_CONFIRM' &&
     session.current_step !== 'AWAITING_ORDER_SUMMARY_CONFIRM';
 
+  const isCheckoutDeterministic = Boolean(
+    session.cart && session.cart.length > 0 &&
+    !['AWAITING_DRINK_ADDON', 'AWAITING_ORDER_SUMMARY_CONFIRM', 'AWAITING_CANCEL_CONFIRMATION'].includes(session.state) &&
+    isExplicitCheckoutRequest(rawText, norm)
+  );
+
   const isStructuredCheckoutReply = Boolean(
     session.cart && session.cart.length > 0 && (
       hasStructuredCustomerDetails ||
@@ -4170,6 +4208,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     isBoundaryStateReply ||
     isAddonStateReply ||
     isViewCartDeterministic ||
+    isCheckoutDeterministic ||
     isStructuredCheckoutReply;
 
   if (!isDirectDeterministicPayload && (process.env.NODE_ENV !== 'test' || global.__ENABLE_AI_SERVICE_IN_TEST__) && aiService.isAiConfigured()) {
@@ -4491,6 +4530,10 @@ async function handleTextInput(psid, session, rawText, options = {}) {
       const cartReply = await renderCartSummary(psid, session);
       await saveSession(session);
       return { intent: 'VIEW_CART', confidence: 1.0, replyLog: cartReply || 'Viewed cart' };
+    }
+    if (session.cart && session.cart.length > 0 && isExplicitCheckoutRequest(rawText, norm)) {
+      const checkoutRes = await startCheckoutFlow(psid, session, rawText);
+      return checkoutRes || { intent: 'CHECKOUT', confidence: 1.0 };
     }
     const hasOrderWithDiningMode = /\b(?:pa-?order|pabili|add\s+\d+|isa|isang|dalawa|dalawang|tatlo|tatlong|burger|fries|pizza|milktea|coffee|latte|tea|wings|pasta|steak|meal|dog|nachos|nuggets|lasagna|spaghetti|carbonara|quesadilla|blast|cheesecake|frappe|drink|shake|taro|wintermelon|matcha|okinawa|caramel|vanilla|americano|cappuccino|mocha|oreo)\b/i.test(norm) ||
       /(?:isang|dalawang|tatlong|\d+x?)\s+[a-z]/i.test(norm);
@@ -5832,9 +5875,9 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     return await handleItemPhotoRequest(psid, session, rawText);
   }
 
-  if (['checkout', 'check out', 'pay now', 'im done', 'thats all'].includes(norm)) {
-    await startCheckoutFlow(psid, session, rawText);
-    return { intent: 'CHECKOUT', confidence: 1.0 };
+  if (isExplicitCheckoutRequest(rawText, norm)) {
+    const checkoutRes = await startCheckoutFlow(psid, session, rawText);
+    return checkoutRes || { intent: 'CHECKOUT', confidence: 1.0 };
   }
 
   if (
@@ -9642,6 +9685,7 @@ module.exports = {
   checkLiveProductAvailability,
   isExplicitFullMenuRequest,
   isExplicitViewCartRequest,
+  isExplicitCheckoutRequest,
   parsePoliteDiningModeSelection,
   buildLiveStoreHoursReply
 };

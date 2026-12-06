@@ -264,6 +264,38 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(formRes.replyLog || '', /operating hours|bukas po ang/i, 'Checkout form must NEVER trigger Store Hours reply');
   });
 
+  await t.test('8. "Check out na" and "Check out na kao" proceed cleanly to Dining Mode / Checkout (never generic greeting)', async () => {
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+    assert.ok(biscoffRows.length > 0);
+
+    for (const phrase of ['Check out na', 'Check out na kao', 'checkout po', 'mag-checkout na ako']) {
+      clearSent();
+      const psid = `TEST_CHECKOUT_PHRASE_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const session = await getSession(psid);
+      session.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+      session.dining_mode = null;
+      session.orderType = null;
+      session.state = 'ordering';
+      session.current_step = 'ordering';
+
+      // Test both via handleTextInput and via emergency fallback
+      const r1 = await nlpEngine.handleTextInput(psid, session, phrase);
+      assert.match(r1.replyLog || '', /dining mode: Delivery, Pick-up, o Dine-in/i, `handleTextInput failed for "${phrase}"`);
+      assert.doesNotMatch(r1.replyLog || '', /Nandito po ako upang tulungan/i);
+
+      session.state = 'ordering';
+      session.current_step = 'ordering';
+      session.dining_mode = null;
+      const r2 = await nlpEngine.handleEmergencyBaristaFallback(psid, session, phrase);
+      assert.match(r2.replyLog || '', /dining mode: Delivery, Pick-up, o Dine-in/i, `fallback failed for "${phrase}"`);
+      assert.doesNotMatch(r2.replyLog || '', /Nandito po ako upang tulungan/i);
+    }
+
+    // Ensure negation is NOT treated as checkout
+    assert.strictEqual(nlpEngine.isExplicitCheckoutRequest('hindi pa checkout'), false);
+    assert.strictEqual(nlpEngine.isExplicitCheckoutRequest('wag muna checkout'), false);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
