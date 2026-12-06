@@ -225,6 +225,45 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(viewRes2.replyLog, /Nandito po ako upang tulungan/i);
   });
 
+  await t.test('7. Filler-word order phrase ("Sige nga pa order ako") does not treat "Sige" as a product, and checkout form ("Name / Phone number / Arriving time / note") never triggers Store Hours', async () => {
+    clearSent();
+    const psid = 'TEST_CHECKOUT_FORM_FIX_1';
+    const session = await getSession(psid);
+
+    // 7a. "Sige nga pa order ako" -> asks what item to order, NEVER "wala po kaming Sige"
+    for (const fillerPhrase of ['Sige nga pa order ako', 'oo pa order po', 'ok pa add ako']) {
+      const r = await nlpEngine.handleEmergencyBaristaFallback(psid, session, fillerPhrase);
+      assert.doesNotMatch(r.replyLog, /wala po kaming/i, `Must not treat filler phrase "${fillerPhrase}" as an unavailable product`);
+      assert.match(r.replyLog, /Pakisabi lamang po ang pangalan ng item at dami/i);
+    }
+
+    // 7b. Pick up selection with item in cart sets COLLECTING_CUSTOMER_INFO
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+    session.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+    session.dining_mode = null;
+    session.orderType = null;
+    session.customer_name = null;
+    session.contact_number = null;
+    session.phone_number = null;
+    session.arriving_time = null;
+    session.notes = null;
+    session.state = 'AWAITING_CHECKOUT_CONFIRM';
+
+    clearSent();
+    const pickupRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Pick up');
+    assert.strictEqual(session.dining_mode, 'Pick-up');
+    assert.strictEqual(session.state, 'COLLECTING_CUSTOMER_INFO');
+    assert.match(pickupRes.replyLog, /Phone number:/i);
+
+    // 7c. Sending structured checkout form via fallback MUST parse customer info and NEVER reply with Store Hours!
+    clearSent();
+    const checkoutForm = `Name: Dave\nPhone number: 09281762895\nArriving time: 6 PM\nnote: Less ice`;
+    const formRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, checkoutForm);
+    assert.strictEqual(session.customer_name, 'Dave');
+    assert.match(String(session.contact_number || session.phone_number || ''), /^(?:\+63|0)9281762895$/);
+    assert.doesNotMatch(formRes.replyLog || '', /operating hours|bukas po ang/i, 'Checkout form must NEVER trigger Store Hours reply');
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
