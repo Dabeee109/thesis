@@ -9083,7 +9083,7 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
       }
 
       case 'CANCEL_ORDER': {
-        const hasCancelIntent = isCancelTriggerWord(norm, rawText, null, session) || /\b(?:cancel|i-cancel|pa-cancel|ipacancel|kansela|kanselahin|ayoko\s*na)\b/i.test(rawText);
+        const hasCancelIntent = isCancelTriggerWord(normalize(rawText), rawText, null, session) || /\b(?:cancel|i-cancel|pa-cancel|ipacancel|kansela|kanselahin|ayoko\s*na)\b/i.test(rawText);
         if (!hasCancelIntent) {
           console.log('[AI Action Guard] Suppressed false-positive CANCEL_ORDER action for non-cancel message:', rawText);
           await sendTextMessage(psid, reply_message || 'Salamat po sa inyong mensahe! Naitala na po namin ito.');

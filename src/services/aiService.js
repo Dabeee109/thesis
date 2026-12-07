@@ -28,7 +28,7 @@ try {
 }
 
 const PRIMARY_AI_MODEL = 'gemini-3.8-flash';
-const FALLBACK_AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'];
+const FALLBACK_AI_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'];
 const MAX_CONVERSATION_MESSAGES = 8;
 const MODEL_COOLDOWN_MS = 30 * 60 * 1000;
 
@@ -874,15 +874,16 @@ async function generateAssistantResponse(psid, messageText, session = null, opti
               config: {
                 systemInstruction,
                 responseMimeType: 'application/json',
-                responseSchema: ASSISTANT_RESPONSE_SCHEMA,
+                responseJsonSchema: ASSISTANT_RESPONSE_SCHEMA,
                 temperature: 0.7
               }
             });
             outputText = genResponse?.text || '';
           } catch (genErr) {
-            if (/429|RESOURCE_EXHAUSTED/i.test(genErr.message)) {
+            if (/429|RESOURCE_EXHAUSTED|quota|rate\s*limit/i.test(String(genErr?.message || '')) || genErr?.status === 429) {
               throw genErr;
             }
+            console.warn(`[aiService] generateContent(${model}) failed (${genErr?.status || 'ERR'}): ${String(genErr?.message || '').slice(0, 140)}`);
           }
         }
 
@@ -901,7 +902,13 @@ async function generateAssistantResponse(psid, messageText, session = null, opti
         const status = err?.status || err?.statusCode || err?.code || '';
         const msg = String(err?.message || '');
         if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate\s*limit/i.test(msg)) {
-          console.warn(`[aiService Multi-Key] Key ending in ...${selectedKey.slice(-6)} hit 429. Failing over immediately.`);
+          // Cool down THIS specific model (e.g. gemini-3.8-flash) and fail over to the next healthy model in the chain
+          // (e.g. gemini-flash-lite-latest / gemini-3.5-flash-lite) before rotating API keys.
+          modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+          console.warn(`[aiService] Model ${model} hit 429 on key ...${selectedKey.slice(-6)}. Cooling down model & failing over.`);
+          if (i < models.length - 1) {
+            continue;
+          }
           keyHitQuota = true;
           break;
         }
@@ -912,7 +919,7 @@ async function generateAssistantResponse(psid, messageText, session = null, opti
           status === 504 ||
           /rate\s*limit|quota|overload|capacity|timeout|ECONNRESET|ETIMEDOUT/i.test(msg);
 
-        console.warn(`[aiService] Model ${model} failed (${status || 'ERR'}): ${msg}`);
+        console.warn(`[aiService] Model ${model} failed (${status || 'ERR'}): ${msg.slice(0, 160)}`);
         if (isRetryable) {
           modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
           continue;

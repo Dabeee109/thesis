@@ -161,7 +161,7 @@ function resolveModelChain(preferredModel) {
     raw = PRIMARY_MODEL;
   }
   const normalized = raw || PRIMARY_MODEL;
-  const candidates = Array.from(new Set([normalized, PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_MODEL, 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite']));
+  const candidates = Array.from(new Set([normalized, PRIMARY_MODEL, 'gemini-flash-lite-latest', FALLBACK_MODEL, 'gemini-3.1-flash-lite', 'gemini-3.5-flash', TERTIARY_MODEL]));
   const now = Date.now();
   const healthy = candidates.filter(m => (modelCooldownUntil.get(m) || 0) <= now);
   return healthy.length > 0 ? healthy : candidates;
@@ -411,12 +411,16 @@ async function executeResilientInteraction({
             continue;
           }
 
-          // Rate limit / Quota reached (429, RESOURCE_EXHAUSTED) -> put key on cooldown and immediately failover to next key!
+          // Per-model quota limit (429, RESOURCE_EXHAUSTED): cool down THIS model and continue to next fallback model
+          // before cooling down the entire API key.
           if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate\s*limit/i.test(message)) {
-            keyCooldownUntil.set(selectedKey, Date.now() + KEY_COOLDOWN_MS);
-            console.warn(`[Gemini AI Multi-Key] Key ending in ...${selectedKey.slice(-6)} hit quota limit (${status}). Cooling down and failing over to next key immediately.`);
-            keyHitQuota = true;
-            break; // Break model loop, try next key in healthyKeys
+            modelCooldownUntil.set(model, Date.now() + MODEL_COOLDOWN_MS);
+            console.warn(`[Gemini AI] Model ${model} hit quota limit (${status}) on key ...${selectedKey.slice(-6)}. Failing over to next model.`);
+            if (isLastModel) {
+              keyCooldownUntil.set(selectedKey, Date.now() + KEY_COOLDOWN_MS);
+              keyHitQuota = true;
+            }
+            break; // Break inner retry loop -> outer loop moves to next fallback model (or next key if isLastModel)
           }
 
           // Non-retryable auth / bad API key error
