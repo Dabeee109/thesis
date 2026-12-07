@@ -535,6 +535,30 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.match(res2.replyLog || '', /Naidagdag na po ang 1x Biscoff Cheesecake/i);
   });
 
+  await t.test('15. Newline 1-letter typo ("Garlic shrimp pizza\\nHugarian pizza") adds both pizzas cleanly without ** asterisks, and "Yes" in AWAITING_CHECKOUT_CONFIRM proceeds to Dining Mode', async () => {
+    clearSent();
+    const psid = 'TEST_TYPO_PIZZA_YES_1';
+    const session = await getSession(psid);
+    session.cart = [];
+    session.dining_mode = null;
+    session.orderType = null;
+
+    // 15a. "Hugarian pizza" (missing 'n') still matches Hungarian Pizza & adds both without raw ** markdown
+    const res = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Garlic shrimp pizza\nHugarian pizza');
+    assert.strictEqual(res.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session.cart.length, 2);
+    assert.ok(session.cart.some(c => /Garlic Shrimp Pizza/i.test(c.name)));
+    assert.ok(session.cart.some(c => /Hungarian Pizza/i.test(c.name)));
+    assert.doesNotMatch(res.replyLog || '', /\*\*/, 'Cart update reply must not contain raw markdown ** asterisks');
+    assert.strictEqual(session.state, 'AWAITING_CHECKOUT_CONFIRM');
+
+    // 15b. Replying "Yes" in AWAITING_CHECKOUT_CONFIRM proceeds directly to Dining Mode (never generic greeting)
+    clearSent();
+    const yesRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Yes');
+    assert.match(yesRes.replyLog || '', /dining mode: Delivery, Pick-up, o Dine-in/i);
+    assert.doesNotMatch(yesRes.replyLog || '', /Nandito po ako upang tulungan/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

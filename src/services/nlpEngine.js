@@ -4018,7 +4018,52 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
               allSegmentsMatched = false;
               break;
             }
-            const exact = menuRows.find(m => normalize(m.name) === segNorm);
+            let exact = menuRows.find(m => normalize(m.name) === segNorm);
+            if (!exact) {
+              // Smart 1-letter typo tolerance for bare/newline items (e.g. "Hugarian pizza" -> "Hungarian Pizza")
+              const calcEdit = (a, b) => {
+                if (a === b) return 0;
+                const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+                for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+                for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+                for (let i = 1; i <= a.length; i++) {
+                  for (let j = 1; j <= b.length; j++) {
+                    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+                  }
+                }
+                return dp[a.length][b.length];
+              };
+              const qToks = segNorm.split(/\s+/).filter(Boolean);
+              let bestMatch = null;
+              let bestDist = Infinity;
+              for (const m of menuRows) {
+                const mToks = normalize(m.name).split(/\s+/).filter(Boolean);
+                if (mToks.length !== qToks.length) continue;
+                let totalDist = 0;
+                let ok = true;
+                for (let ti = 0; ti < qToks.length; ti++) {
+                  const qt = qToks[ti];
+                  const mt = mToks[ti];
+                  const maxD = qt.length >= 7 ? 2 : (qt.length >= 4 ? 1 : 0);
+                  if (qt === mt) continue;
+                  if (maxD === 0 || qt[0] !== mt[0] || Math.abs(qt.length - mt.length) > maxD) {
+                    ok = false;
+                    break;
+                  }
+                  const d = calcEdit(qt, mt);
+                  if (d > maxD) {
+                    ok = false;
+                    break;
+                  }
+                  totalDist += d;
+                }
+                if (ok && totalDist < bestDist) {
+                  bestDist = totalDist;
+                  bestMatch = m;
+                }
+              }
+              exact = bestMatch;
+            }
             if (!exact) {
               allSegmentsMatched = false;
               break;
@@ -4111,6 +4156,26 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
       replyLog: modeMsg,
       aiAction: 'SET_DETAILS'
     };
+  }
+
+  const isCheckoutConfirmPending = (
+    session?.state === 'AWAITING_CHECKOUT_CONFIRM' ||
+    session?.current_step === 'AWAITING_CHECKOUT_CONFIRM'
+  ) && session?.cart && session.cart.length > 0;
+  if (isCheckoutConfirmPending && /^(?:yes|yes\s*po|oo|oo\s*po|opo|sige|sige\s*po|ok|okay|okay\s*po|go|proceed|wala\s*na|yan\s*lang|yun\s*lang|tama\s*na)$/i.test(norm)) {
+    const checkoutRes = await startCheckoutFlow(psid, session, rawText);
+    return {
+      ...(checkoutRes || { intent: 'CHECKOUT', confidence: 1.0 }),
+      aiAction: 'PROCEED_CHECKOUT'
+    };
+  }
+  if (isCheckoutConfirmPending && /^(?:no|no\s*po|hindi|hindi\s*po|hindi\s*pa|add\s*more|dagdag\s*pa|magdagdag)$/i.test(norm)) {
+    session.state = 'ORDERING';
+    session.current_step = 'ORDERING';
+    await saveSession(session);
+    const moreMsg = 'Sige po! Ano pa po ang nais ninyong idagdag sa inyong order? Maaari niyo pong i-type ang pangalan ng item o tingnan ang menu.';
+    await sendQuickReplies(psid, moreMsg, quickReplies);
+    return { intent: 'KEEP_SHOPPING', confidence: 1.0, replyLog: moreMsg, aiAction: 'NONE' };
   }
 
   // 0b2. Structured Checkout Customer Info, Payment Mode & Order Summary Safety Net
@@ -4568,7 +4633,13 @@ async function handleTextInput(psid, session, rawText, options = {}) {
   // falling into rigid legacy state machine traps.
   // =========================================================================
   const isPureShortAnswer = /^(?:1|2|oo|opo|yes|hindi|no)$/i.test(norm) &&
-    ['AWAITING_SUGGESTION_CONFIRMATION', 'AWAITING_ADDRESS_CONFIRMATION', 'AWAITING_ORDER_SUMMARY_CONFIRM', 'AWAITING_CANCEL_CONFIRMATION'].includes(session.state);
+    ['AWAITING_SUGGESTION_CONFIRMATION', 'AWAITING_ADDRESS_CONFIRMATION', 'AWAITING_ORDER_SUMMARY_CONFIRM', 'AWAITING_CANCEL_CONFIRMATION', 'AWAITING_CHECKOUT_CONFIRM'].includes(session.state);
+
+  const isCheckoutConfirmStateReply = (
+    session.state === 'AWAITING_CHECKOUT_CONFIRM' ||
+    session.current_step === 'AWAITING_CHECKOUT_CONFIRM'
+  ) && session.cart && session.cart.length > 0 &&
+    /^(?:yes|yes\s*po|oo|oo\s*po|opo|sige|sige\s*po|ok|okay|okay\s*po|go|proceed|wala\s*na|yan\s*lang|yun\s*lang|tama\s*na|no|no\s*po|hindi|hindi\s*po|hindi\s*pa|add\s*more|dagdag\s*pa|magdagdag)$/i.test(norm);
 
   const isAddressConfirmStateReply = (
     session.state === 'AWAITING_ADDRESS_CONFIRMATION' ||
@@ -4640,6 +4711,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     /^DISCOUNT_/i.test(rawText) ||
     /^ORDER_TYPE_/i.test(rawText) ||
     isPureShortAnswer ||
+    isCheckoutConfirmStateReply ||
     isAddressConfirmStateReply ||
     isDiscountStateReply ||
     isBoundaryStateReply ||

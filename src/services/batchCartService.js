@@ -178,7 +178,7 @@ function formatUpdatedCartResponse(cart) {
   const itemsList = cart.map(c => `- ${c.quantity}x ${c.name} (${peso((c.price || 0) * c.quantity)})`).join('\n');
   const cartTotal = cart.reduce((sum, c) => sum + ((c.price || 0) * (c.quantity || 1)), 0);
 
-  const text = `Updated na po ang inyong cart!\n\n**Your cart:**\n${itemsList}\n**Total: ${peso(cartTotal)}**\n\nGusto niyo pa po bang magdagdag o mag-checkout na?`;
+  const text = `Updated na po ang inyong cart!\n\nYour cart:\n${itemsList}\nTotal: ${peso(cartTotal)}\n\nGusto niyo pa po bang magdagdag o mag-checkout na?`;
 
   return {
     text,
