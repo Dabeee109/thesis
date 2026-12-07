@@ -43,7 +43,7 @@ function isMultiItemOrderText(text) {
   const t = text.trim();
   if (!t) return false;
 
-  const foodKeywords = /\b(?:pizza|burger|fries|ribs|matcha|tea|coffee|latte|americano|espresso|cappuccino|mocha|macchiato|frappe|biscoff|cheesecake|oreo|yakult|alcapone|choco|java|milktea|nachos|chicken|wings|pasta|spaghetti|carbonara|lasagna|macaroni|rice|silog|tapa|tocino|steak|quesadilla|nuggets|sandwich|hotdog|wrap|flatbread|drinks?|meals?|ulam|kape)\b/i;
+  const foodKeywords = /\b(?:pizza|burger|fries|ribs|matcha|tea|coffee|latte|americano|espresso|cappuccino|mocha|macchiato|frappe|biscoff|cheesecake|oreo|yakult|alcapone|choco|java|milktea|nachos|chicken|wings|boneless|sisig|pasta|spaghetti|carbonara|lasagna|macaroni|platter|platters|shrimp|hungarian|hawaiian|bianca|supreme|rice|silog|cheelog|bacheelog|tapa|tocino|adobo|doner|teriyaki|bbq|steak|quesadilla|nuggets|sandwich|hotdog|dog|wrap|flatbread|bowl|lunch|drinks?|meals?|ulam|kape)\b/i;
 
   const commaSegments = t.split(',').map(s => s.trim()).filter(Boolean);
   if (commaSegments.length >= 2) {

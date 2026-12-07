@@ -605,6 +605,29 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(addonWhereRes.replyLog || '', /Nandito po ako upang tulungan/i);
   });
 
+  await t.test('17. "Padagdag ako ng shirmp pizza at isang platter A" adds both Shrimp Pizza & Platter A instead of generic greeting', async () => {
+    clearSent();
+    const psid = 'TEST_PADAGDAG_SHRIMP_PLATTER_1';
+    const session = await getSession(psid);
+    session.cart = [];
+
+    const res = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Padagdag ako ng shirmp pizza at isang platter A');
+    assert.strictEqual(res.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session.cart.length, 2, 'Both Shrimp Pizza and Platter A must be added to cart');
+    assert.ok(session.cart.some(c => /Shrimp Pizza/i.test(c.name)), 'Must match Shrimp Pizza despite typo "shirmp"');
+    assert.ok(session.cart.some(c => /^Platter A$/i.test(c.name)), 'Must match Platter A');
+    assert.doesNotMatch(res.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+
+    // Single-item "Padagdag ako ng platter A" also routes cleanly to cart add
+    clearSent();
+    const psid2 = 'TEST_PADAGDAG_SINGLE_1';
+    const session2 = await getSession(psid2);
+    session2.cart = [];
+    const singleRes = await nlpEngine.handleEmergencyBaristaFallback(psid2, session2, 'Padagdag ako ng platter A');
+    assert.ok(session2.cart.some(c => /^Platter A$/i.test(c.name)), 'Single padagdag order must add Platter A');
+    assert.doesNotMatch(singleRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

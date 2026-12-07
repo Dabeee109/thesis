@@ -3728,7 +3728,7 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
     !/\b(?:kayo|store|shop|cafe|branch|location|pwesto|address|order|delivery|rider|pagkain|food|kape|menu|cart|resibo|receipt|link|qr|ako|siya|sila)\b/i.test(normalize(raw))
   );
   const correctionMatch = raw.match(/^\s*([a-z0-9\s'-]{2,40}?)\s+(?:hindi|di|not)\s+([a-z0-9\s'-]{2,40})\s*$/i);
-  const isOrderVerb = allowOrderPhrases && /\b(?:pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|gusto\s*ko(?:\s*(?:lang|po|sanang|sana))*\s*(?:mag[\s-]?order|umorder|ng)|kuha\s*(?:ako|ng)|kunin\s*(?:ko|ang)|order(?:in)?(?:\s*po)?\s+ng|add(?:\s*(?:po|nga|ako))*\s+ng|i[\s-]?add|padeliver(?:\s*ng)?|i\s*want|can\s*i\s*(?:get|order|have)|give\s*me)\b/i.test(raw);
+  const isOrderVerb = allowOrderPhrases && /\b(?:pa[\s-]?order|paorder|pa[\s-]?add|paadd|pa[\s-]?dagdag|padagdag|idagdag|dagdag(?:\s*(?:po|nga|ako))*\s+ng|mag[\s-]?order|umorder|pabili|ibili|bibili|gusto\s*ko(?:\s*(?:lang|po|sanang|sana))*\s*(?:mag[\s-]?order|umorder|ng)|kuha\s*(?:ako|ng)|kunin\s*(?:ko|ang)|order(?:in)?(?:\s*po)?\s+ng|add(?:\s*(?:po|nga|ako))*\s+ng|i[\s-]?add|padeliver(?:\s*ng)?|i\s*want|can\s*i\s*(?:get|order|have)|give\s*me)\b/i.test(raw);
   const qtyLedMatch = allowOrderPhrases && raw.match(/^\s*(?:(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|po|boss|ate|kuya|sir|maam)\s*,?\s*)*(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\s+([a-z0-9][a-z0-9\s'&-]{1,40})\s*$/i);
 
   const isOrderPhrase = !isAvailQuestion && !isMissingItemQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch);
@@ -3757,7 +3757,7 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
       .replace(/[?!.,]+/g, ' ')
       .replace(/\b(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|kuya|ate|boss|sir|maam)\b/gi, ' ')
       .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|can\s+i\s+(?:get|order|have)|i\s+want(?:\s+to\s+order)?|give\s+me|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|wala\s*(?:po\s*)?ba\s*(?:kayong|kayo\s*ng)|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
-      .replace(/\b(?:gusto\s*ko(?:\s*(?:lang|po|sana))*\s*(?:mag[\s-]?order|umorder|order|ng)?|pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|i[\s-]?add|padeliver|kuha\s*ako|kunin\s*ko|orderin|order|add)\b/gi, ' ')
+      .replace(/\b(?:gusto\s*ko(?:\s*(?:lang|po|sana))*\s*(?:mag[\s-]?order|umorder|order|ng)?|pa[\s-]?order|paorder|pa[\s-]?add|paadd|pa[\s-]?dagdag|padagdag|idagdag|dagdag|mag[\s-]?order|umorder|pabili|ibili|bibili|i[\s-]?add|padeliver|kuha\s*ako|kunin\s*ko|orderin|order|add)\b/gi, ' ')
       .replace(/\b(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\b/gi, ' ')
       .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|ako|ko|nga|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang|muna|sana|please|pls|sige|cge|geh|oo|opo|ok|okay|okey|yes|yeah|yep|sure|tara|paki|pakisuyo|pwede|puwede|naman|ulit|uli|pala|ay|ah|eh|uhm|um|hoy|uy|wait|teka|sandali|bale|kasi|daw|raw|ha)\b/gi, ' ')
       .replace(/\s+/g, ' ')
@@ -4072,7 +4072,7 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
   const hasOrderConjMultiItem =
     !isNonOrderInquiryOrCommand &&
     isBatchAddIntent(rawText) &&
-    /(?:,|\b(?:and|tsaka|saka|tapos|pati|\+)\b)/i.test(rawText);
+    /(?:,|\b(?:and|at|tsaka|saka|tapos|pati|\+)\b)/i.test(rawText);
 
   if (isMultiItemOrderText(rawText) || hasOrderConjMultiItem || !isNonOrderInquiryOrCommand) {
     try {
@@ -4424,7 +4424,7 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     replyText = `Subukan po ninyo ang aming mga available bestsellers tulad ng ${featuredNames.join(', ')}! Maaari po ninyong i-type ang "Menu" para makita ang kumpletong listahan o sabihin lang po rito ang inyong order.`;
   }
   // 4. Order placement / Want to order
-  else if (/(?:order|pabili|pa-?order|paorder|pa[\s-]?add|paadd|gusto\s*ko|kuha\s*ako|padala)/i.test(norm)) {
+  else if (/(?:order|pabili|pa-?order|paorder|pa[\s-]?add|paadd|pa[\s-]?dagdag|padagdag|idagdag|dagdag|gusto\s*ko|kuha\s*ako|padala)/i.test(norm)) {
     replyText = 'Sige po! Pakisabi lamang po ang pangalan ng item at dami (halimbawa: "1 Caramel Macchiato at 1 Classic Burger") o i-click po ang "Tingnan ang Menu" sa ibaba para makapili.';
   }
   // 5. Default Warm Barista Response
@@ -7621,7 +7621,7 @@ async function handleOrderItemText(psid, session, rawText, nlu) {
   `);
 
   let cleanQuery = (nlu?.menuItem || rawText || '')
-    .replace(/\b(?:i\s*want|can\s*i\s*get|order|add|one\s*more|another|isa\s*pang|dalawa\s*pang|gusto\s*ko\s*ng|pa[- ]?order(?:\s*po)?(?:\s*ng)?|pabili(?:\s*po)?(?:\s*ng)?)\b/gi, '')
+    .replace(/\b(?:i\s*want|can\s*i\s*get|order|add|one\s*more|another|isa\s*pang|dalawa\s*pang|gusto\s*ko\s*ng|pa[- ]?order(?:\s*po)?(?:\s*ng)?|pa[- ]?dagdag(?:\s*po)?(?:\s*ako)?(?:\s*ng)?|padagdag(?:\s*po)?(?:\s*ako)?(?:\s*ng)?|idagdag(?:\s*po)?(?:\s*ng)?|pabili(?:\s*po)?(?:\s*ng)?)\b/gi, '')
     .replace(/\b(?:take[\s-]*out|takeout|pick[\s-]*up|pickup|dine[\s-]*in|delivery|deliver|gcash|g-?cash|cash|cod|payment|mode|via)\b/gi, '')
     .replace(/\b(?:the|a|an|po|please|pls|ang|yung|ng|sa|pa)\b/gi, '')
     .replace(/\b\d+\s*(?:pcs|pieces|orders?|cups?|servings?|x)?\b/gi, '')
