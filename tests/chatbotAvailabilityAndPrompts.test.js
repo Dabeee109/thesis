@@ -388,6 +388,43 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(retryRes.replyLog || '', /operating hours|bukas po ang/i, 'Revised delivery address must NEVER trigger Store Hours reply');
   });
 
+  await t.test('11. "Tama po", "Oo, tama ito", and "Hindi po tama" in AWAITING_ADDRESS_CONFIRMATION work deterministically (never generic greeting)', async () => {
+    const [biscoffRows] = await db.query(`SELECT * FROM menu_items WHERE LOWER(name) LIKE '%biscoff%' LIMIT 1`);
+
+    for (const confirmPhrase of ['Tama po', 'Oo, tama ito', 'Yes po', 'Correct']) {
+      clearSent();
+      const psid = `TEST_ADDR_CONFIRM_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const session = await getSession(psid);
+      session.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+      session.dining_mode = 'Delivery';
+      session.orderType = 'delivery';
+      session.customer_name = 'James';
+      session.contact_number = '09929049723';
+      session.delivery_address = 'Quezon Street, Barangay 111, Tondo, Manila';
+      session.delivery_fee = 57.21;
+      session.state = 'AWAITING_ADDRESS_CONFIRMATION';
+      session.current_step = 'AWAITING_ADDRESS_CONFIRMATION';
+      session.checkout_step = 'AWAITING_ADDRESS_CONFIRMATION';
+
+      const res = await nlpEngine.handleEmergencyBaristaFallback(psid, session, confirmPhrase);
+      assert.strictEqual(session.state, 'AWAITING_DISCOUNT_CONFIRMATION', `Failed for "${confirmPhrase}"`);
+      assert.match(res.replyLog || '', /Senior Citizen o PWD ID/i);
+      assert.doesNotMatch(res.replyLog || '', /Nandito po ako upang tulungan/i);
+    }
+
+    // "Hindi po tama" must trigger address change (AWAITING_ADDRESS_RETRY), NOT confirm!
+    clearSent();
+    const negPsid = 'TEST_ADDR_NEG_1';
+    const negSession = await getSession(negPsid);
+    negSession.cart = [{ menuItemId: biscoffRows[0].id, id: biscoffRows[0].id, name: biscoffRows[0].name, price: Number(biscoffRows[0].price), quantity: 1 }];
+    negSession.state = 'AWAITING_ADDRESS_CONFIRMATION';
+    negSession.current_step = 'AWAITING_ADDRESS_CONFIRMATION';
+    negSession.checkout_step = 'AWAITING_ADDRESS_CONFIRMATION';
+    const negRes = await nlpEngine.handleEmergencyBaristaFallback(negPsid, negSession, 'Hindi po tama');
+    assert.strictEqual(negSession.state, 'AWAITING_ADDRESS_RETRY');
+    assert.doesNotMatch(negRes.replyLog || '', /Senior Citizen o PWD ID/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

@@ -3817,6 +3817,13 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
   const isSummaryConfirmPending = session?.state === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
     session?.current_step === 'AWAITING_ORDER_SUMMARY_CONFIRM' ||
     session?.checkout_step === 'AWAITING_ORDER_SUMMARY_CONFIRM';
+  const isAddressConfirmPending = session?.state === 'AWAITING_ADDRESS_CONFIRMATION' ||
+    session?.current_step === 'AWAITING_ADDRESS_CONFIRMATION' ||
+    session?.checkout_step === 'AWAITING_ADDRESS_CONFIRMATION';
+  const isAddressConfirmAnswer = isAddressConfirmPending && (
+    /^CONFIRM_ADDRESS_/i.test(rawText) ||
+    /\b(?:1|2|oo|opo|yes|tama|correct|ok|okay|confirm|proceed|sige|cge|ibahin|hindi|no|mali|change|iba|palitan)\b/i.test(norm)
+  );
   const isBoundaryPending = ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.state) ||
     ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.current_step) ||
     ['AWAITING_BOUNDARY_PICKUP_SWITCH', 'AWAITING_ADDRESS_RETRY'].includes(session?.checkout_step);
@@ -3827,7 +3834,7 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     isThirdPartyDeliveryInsistence(rawText)
   );
 
-  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || isPaymentModeAnswer || isSummaryConfirmPending || isBoundaryActionOrAddress || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
+  if (!fallbackOptions?.fromFallback && session && session.cart && session.cart.length > 0 && (hasCheckoutForm || isPaymentModeAnswer || isSummaryConfirmPending || isAddressConfirmAnswer || isBoundaryActionOrAddress || session.state === 'COLLECTING_CUSTOMER_INFO' || session.current_step === 'COLLECTING_CUSTOMER_INFO')) {
     if (hasCheckoutForm) {
       session.state = 'COLLECTING_CUSTOMER_INFO';
       session.current_step = 'COLLECTING_CUSTOMER_INFO';
@@ -4248,6 +4255,15 @@ async function handleTextInput(psid, session, rawText, options = {}) {
   const isPureShortAnswer = /^(?:1|2|oo|opo|yes|hindi|no)$/i.test(norm) &&
     ['AWAITING_SUGGESTION_CONFIRMATION', 'AWAITING_ADDRESS_CONFIRMATION', 'AWAITING_ORDER_SUMMARY_CONFIRM', 'AWAITING_CANCEL_CONFIRMATION'].includes(session.state);
 
+  const isAddressConfirmStateReply = (
+    session.state === 'AWAITING_ADDRESS_CONFIRMATION' ||
+    session.checkout_step === 'AWAITING_ADDRESS_CONFIRMATION' ||
+    session.current_step === 'AWAITING_ADDRESS_CONFIRMATION'
+  ) && (
+    /^CONFIRM_ADDRESS_/i.test(rawText) ||
+    /\b(?:1|2|oo|opo|yes|tama|correct|ok|okay|confirm|proceed|sige|cge|ibahin|hindi|no|mali|change|iba|palitan)\b/i.test(norm)
+  );
+
   const isDiscountStateReply = ['AWAITING_DISCOUNT_CONFIRMATION', 'AWAITING_DISCOUNT_PROOF'].includes(session.state) &&
     /\b(?:wala|walaw|walaa|wla|wala\s*po|meron|mayroon|none|senior|pwd|id|skip|pass|ayaw|wag\s*na|oo\s*pala|wala\s*nga)\b/i.test(norm);
 
@@ -4307,6 +4323,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     /^DISCOUNT_/i.test(rawText) ||
     /^ORDER_TYPE_/i.test(rawText) ||
     isPureShortAnswer ||
+    isAddressConfirmStateReply ||
     isDiscountStateReply ||
     isBoundaryStateReply ||
     isAddonStateReply ||
@@ -5160,11 +5177,11 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     session.current_step === 'AWAITING_ADDRESS_CONFIRMATION'
   ) {
     const isConfirm = rawText === 'CONFIRM_ADDRESS_YES' ||
-      /\b(?:1|oo|opo|yes|tama|tama\s*ito|oo\s*tama|ok|okay|confirm|proceed|sige|g)\b/i.test(norm);
+      /\b(?:1|oo|opo|yes|tama|tama\s*ito|oo\s*tama|correct|ok|okay|confirm|proceed|sige|cge|g)\b/i.test(norm);
     const isChange = rawText === 'CONFIRM_ADDRESS_NO' ||
       /\b(?:2|ibahin|ibahin\s*ang\s*address|hindi|no|mali|change|iba|palitan)\b/i.test(norm);
 
-    if (isConfirm) {
+    if (isConfirm && !isChange) {
       session.state = 'AWAITING_DISCOUNT_CONFIRMATION';
       session.current_step = 'AWAITING_DISCOUNT_CONFIRMATION';
       session.checkout_step = 'AWAITING_DISCOUNT_CONFIRMATION';
