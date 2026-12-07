@@ -382,7 +382,11 @@ function handleRealtimeEvent(eventType, data) {
     loadDeliveries();
   } else if (eventType === 'SHARED_ADDRESS_ALERT') {
     const peerNums = Array.isArray(data.peers) ? data.peers.map(p => `#${p.order_number}`).join(', ') : '';
-    API.toast(`🏠 Shared Home Address Alert: ${data.userCount || 2} different users ordered to the same address (#${data.orderNumber}${peerNums ? ' & ' + peerNums : ''}).`, 'warning');
+    const isSameUser = Number(data.userCount || 0) < 2;
+    const toastMsg = isSameUser
+      ? `🏠 Same Home Address Alert: Same customer placed ${data.orderCount || 2} active orders to the same address (#${data.orderNumber}${peerNums ? ' & ' + peerNums : ''}).`
+      : `🏠 Shared Home Address Alert: ${data.userCount || 2} different users ordered to the same address (#${data.orderNumber}${peerNums ? ' & ' + peerNums : ''}).`;
+    API.toast(toastMsg, 'warning');
     loadOrders();
     loadDeliveries();
   } else if (eventType === 'ORDER_STATUS_CHANGED' || eventType === 'PAYMENT_UPDATE' || eventType === 'ORDER_PAYMENT_UNDERPAID') {
@@ -807,7 +811,7 @@ function renderSharedAddressAlertBanner(orders) {
         <div style="min-width: 220px; flex: 1;">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <strong style="color: #f3e8ff; font-size: 0.86rem;">📍 ${escapeHtml(g.address)}</strong>
-            <span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.24); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.45);">${g.userCount} Distinct Users • ${g.orders.length} Orders</span>
+            <span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(168, 85, 247, 0.24); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.45);">${g.userCount >= 2 ? `${g.userCount} Distinct Users` : 'Same Customer'} • ${g.orders.length} Orders</span>
             ${codBadge}
           </div>
           <div style="font-size: 0.76rem; color: var(--text-secondary); margin-top: 3px;">
@@ -830,7 +834,7 @@ function renderSharedAddressAlertBanner(orders) {
             Shared Home Address Detected (${grouped.size} Active ${grouped.size === 1 ? 'Location' : 'Locations'})
           </div>
           <div style="font-size: 0.8rem; color: var(--text-secondary);">
-            Multiple distinct customers placed active delivery orders to the same home address (non-blocking alert).
+            Multiple active delivery orders are going to the same home address (non-blocking alert for batching / duplicate check).
           </div>
         </div>
       </div>
@@ -1049,7 +1053,7 @@ function renderKanban(orders) {
       const peerText = (sa.peers || []).map(p => `${escapeHtml(p.customer_name || 'Customer')} (#${escapeHtml(p.order_number)})`).join(', ');
       sharedAddressNotice = `
         <div style="margin: 6px 0; padding: 6px 8px; background: rgba(168, 85, 247, 0.16); border: 1px dashed #c084fc; border-radius: 4px;">
-          <div style="color: #e9d5ff; font-size: 0.75rem; font-weight: 800;">🏠 Shared Address (${sa.userCount} Users)${sa.allCod ? ' • ⚠️ Multi-COD' : ''}</div>
+          <div style="color: #e9d5ff; font-size: 0.75rem; font-weight: 800;">🏠 Shared Address (${sa.userCount >= 2 ? `${sa.userCount} Users` : `${sa.orderCount || 2} Orders • Same User`})${sa.allCod ? ' • ⚠️ Multi-COD' : ''}</div>
           <div style="font-size: 0.71rem; color: var(--text-secondary); margin-top: 2px;">Same drop-off w/ ${peerText}</div>
         </div>
       `;
@@ -1119,7 +1123,7 @@ function renderOrdersTable(orders) {
       : '';
 
     const sharedTableBadgeHtml = (isActiveStage && order.shared_address_alert)
-      ? `<div style="margin-top: 4px;"><span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.6); font-size: 0.7rem;">🏠 Shared Address (${order.shared_address_alert.userCount} Users)</span></div>`
+      ? `<div style="margin-top: 4px;"><span class="badge" style="background: rgba(168, 85, 247, 0.2); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.6); font-size: 0.7rem;">🏠 Shared Address (${order.shared_address_alert.userCount >= 2 ? `${order.shared_address_alert.userCount} Users` : `${order.shared_address_alert.orderCount || 2} Orders`})</span></div>`
       : '';
 
     tr.innerHTML = `
@@ -1308,7 +1312,7 @@ async function viewOrderDetails(orderId) {
             ${o.shared_address_alert ? `
               <div style="margin-top: 8px; padding: 10px 12px; background: rgba(168, 85, 247, 0.16); border: 1px solid rgba(192, 132, 252, 0.55); border-radius: 8px;">
                 <div style="font-size: 0.84rem; font-weight: 800; color: #e9d5ff; margin-bottom: 4px;">
-                  🏠 Shared Home Address Alert (${o.shared_address_alert.userCount} Distinct Users)${o.shared_address_alert.allCod ? ' • ⚠️ Multiple COD' : ''}
+                  🏠 Shared Home Address Alert (${o.shared_address_alert.userCount >= 2 ? `${o.shared_address_alert.userCount} Distinct Users` : `${o.shared_address_alert.orderCount || 2} Active Orders • Same Customer`})${o.shared_address_alert.allCod ? ' • ⚠️ Multiple COD' : ''}
                 </div>
                 <div style="font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 6px;">
                   Other active delivery order(s) going to this exact home address (batch-eligible):

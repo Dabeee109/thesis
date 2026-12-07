@@ -48,20 +48,24 @@ test('Shared Home Address Detection (Multiple Orders of Multiple Users -> Single
     assert.ok(haversineMeters(14.60910, 120.98940, 14.60915, 120.98945) <= 35);
 
     const { groups } = detectSharedHomeAddresses(orders);
-    assert.strictEqual(groups.length, 2, 'Should detect exactly 2 distinct multi-user shared address groups');
+    assert.strictEqual(groups.length, 3, 'Should detect all 3 shared home address groups (multi-user + same-user multiple orders + GPS proximity)');
 
-    // Juan & Maria group
+    // Juan & Maria group (distinct users)
     assert.ok(orders[0].shared_address_alert, 'Juan order must be flagged');
     assert.strictEqual(orders[0].shared_address_alert.userCount, 2);
+    assert.strictEqual(orders[0].shared_address_alert.isSameUserMultipleOrders, false);
     assert.strictEqual(orders[0].shared_address_alert.allCod, true);
     assert.strictEqual(orders[0].shared_address_alert.peers[0].order_number, 'DNR-B1');
 
     assert.ok(orders[1].shared_address_alert, 'Maria order must be flagged');
     assert.strictEqual(orders[1].shared_address_alert.peers[0].order_number, 'DNR-A1');
 
-    // Pedro (single user) -> NOT flagged
-    assert.strictEqual(orders[2].shared_address_alert, null);
-    assert.strictEqual(orders[3].shared_address_alert, null);
+    // Pedro (same single user placing 2 active orders to same address) -> ALSO flagged with isSameUserMultipleOrders: true
+    assert.ok(orders[2].shared_address_alert, 'Same-customer multiple orders to same address must also alert staff');
+    assert.strictEqual(orders[2].shared_address_alert.userCount, 1);
+    assert.strictEqual(orders[2].shared_address_alert.orderCount, 2);
+    assert.strictEqual(orders[2].shared_address_alert.isSameUserMultipleOrders, true);
+    assert.ok(orders[3].shared_address_alert);
 
     // Ana & Luis (GPS proximity) -> flagged
     assert.ok(orders[4].shared_address_alert);

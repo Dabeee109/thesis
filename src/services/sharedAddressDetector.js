@@ -203,10 +203,7 @@ function detectSharedHomeAddresses(orders) {
     if (members.length < 2) continue;
 
     const distinctUsers = new Set(members.map(m => m.userKey));
-    if (distinctUsers.size < 2) {
-      // Same single user placing multiple orders -> NOT multiple users
-      continue;
-    }
+    const isSameUserMultipleOrders = distinctUsers.size < 2;
 
     const groupId = `SA-${groupSeq++}`;
     const matchReason = matchReasonByRoot.get(root) || 'address';
@@ -219,6 +216,7 @@ function detectSharedHomeAddresses(orders) {
       address: displayAddress,
       userCount: distinctUsers.size,
       orderCount: members.length,
+      isSameUserMultipleOrders,
       allCod,
       orders: members.map(m => ({
         order_id: m.order.id || m.order.order_id,
@@ -239,6 +237,7 @@ function detectSharedHomeAddresses(orders) {
         address: displayAddress,
         userCount: distinctUsers.size,
         orderCount: members.length,
+        isSameUserMultipleOrders,
         allCod,
         peers
       };
