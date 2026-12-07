@@ -3490,6 +3490,34 @@ function isOrderIssueComplaint(rawText = '', normText = '', session = null) {
 }
 
 /**
+ * Detect explicit Order Status / Tracking inquiries including Taglish variants and #DNR-... order numbers
+ * (e.g. "Update sa order ko", "Ano na update sa order ko, nag order na ako diba", "Ano update sa order #DNR-20261207-3144", "naka order na ko ah").
+ */
+function isExplicitTrackOrderRequest(rawText = '', normText = '') {
+  const raw = String(rawText || '').trim();
+  const norm = normText || normalize(raw);
+  if (!norm) return false;
+  if (/\b(?:cancel|icancel|kanselahin|remove|delete|alisin|tanggalin|refund)\b/i.test(norm)) {
+    return false;
+  }
+  if (['track', 'track order', 'where is my order', 'status', 'order status', 'update sa order', 'update sa order ko'].includes(norm)) {
+    return true;
+  }
+  if (/#?DNR-\d{8}-\d{4}/i.test(raw)) {
+    return true;
+  }
+  if (
+    /\b(?:track|nasaan|asan|balita|status|kamusta|kumusta|update)\b.*\b(?:order|delivery|pagkain|kape)\b/i.test(raw) ||
+    /\b(?:order|delivery)\b.*\b(?:status|balita|nasaan|asan|update)\b/i.test(raw) ||
+    /\b(?:gaano|kailan|kelan|oras|katagal)\b.*\b(?:bago|dumating|makuha|ma kuha|deliver|order)\b/i.test(raw) ||
+    /\b(?:naka[\s-]*order\s*na\s*(?:ako|ko)|nag[\s-]*order\s*na\s*(?:ako|ko))\b/i.test(norm)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Handle unreceived / missing / wrong order reports with empathetic guidance and live Admin Dashboard SSE alert.
  */
 async function handleOrderIssueComplaint(psid, session, rawText = '') {
@@ -3903,6 +3931,54 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
   // 0a4. Unreceived / Missing / Wrong Order Complaint & Follow-Up Resolution ("Hindi ko po na receive ung order ko po", "Anong pwedeng gawin?")
   if (isOrderIssueComplaint(rawText, norm, session)) {
     return await handleOrderIssueComplaint(psid, session, rawText);
+  }
+
+  // 0a5. Explicit Order Tracking / Status Update ("Update sa order ko", "Ano update sa order #DNR-...", "naka order na ko ah")
+  if (isExplicitTrackOrderRequest(rawText, norm)) {
+    const trackReply = await handleTrackOrder(psid, session, rawText);
+    return {
+      intent: 'TRACK_ORDER',
+      confidence: 1.0,
+      replyLog: trackReply || 'Checked order status',
+      aiAction: 'TRACK_ORDER'
+    };
+  }
+
+  // 0a6. Multi-Item Direct Order Batch Handler ("1 biscoff cheesecake, 1 oreo milktea", "1 Meaty Dog, 1 Lychee Fruit Tea")
+  if (isMultiItemOrderText(rawText)) {
+    try {
+      const [allMenu] = await db.query(`
+        SELECT m.id, m.name, m.price, m.synonyms, m.is_available,
+               COALESCE(m.stock_quantity, i.stock_quantity, 50) AS stock_quantity,
+               COALESCE(c.name, m.category, 'Cafe') AS category_name, m.category
+        FROM menu_items m
+        LEFT JOIN categories c ON c.id = m.category_id
+        LEFT JOIN inventory i ON i.menu_item_id = m.id
+        WHERE COALESCE(m.is_deleted, 0) = 0
+      `);
+      if (!session.cart) session.cart = [];
+      const addedItems = executeBatchAdd(session.cart, rawText, allMenu || []);
+      if (addedItems && addedItems.length > 0) {
+        const cartTotal = session.cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 1)), 0);
+        session.order_subtotal = cartTotal;
+        session.order_total = cartTotal;
+        session.state = 'AWAITING_CHECKOUT_CONFIRM';
+        session.current_step = 'AWAITING_CHECKOUT_CONFIRM';
+        await saveSession(session);
+        const resp = formatUpdatedCartResponse(session.cart);
+        await sendQuickReplies(psid, resp.text, resp.quickReplies);
+        return {
+          intent: 'BATCH_CART_ADD',
+          confidence: 1.0,
+          addedItems,
+          cartTotal,
+          replyLog: resp.text,
+          aiAction: 'ADD_TO_CART'
+        };
+      }
+    } catch (batchErr) {
+      console.warn('[Emergency Fallback Multi-Item Batch Warning]', batchErr.message);
+    }
   }
 
   // 0b. Polite Dining Mode Selection ("Dine in po", "Take out po", "Delivery po")
@@ -4434,6 +4510,8 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     session.state !== 'AWAITING_ORDER_SUMMARY_CONFIRM' &&
     session.current_step !== 'AWAITING_ORDER_SUMMARY_CONFIRM';
 
+  const isTrackOrderDeterministic = isExplicitTrackOrderRequest(rawText, norm);
+
   const isCheckoutDeterministic = Boolean(
     session.cart && session.cart.length > 0 &&
     !['AWAITING_DRINK_ADDON', 'AWAITING_ORDER_SUMMARY_CONFIRM', 'AWAITING_CANCEL_CONFIRMATION'].includes(session.state) &&
@@ -4465,6 +4543,7 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     isPaymentModeStateReply ||
     isOrderSummaryConfirmReply ||
     isViewCartDeterministic ||
+    isTrackOrderDeterministic ||
     isCheckoutDeterministic ||
     isStructuredCheckoutReply;
 
@@ -6149,18 +6228,9 @@ async function handleTextInput(psid, session, rawText, options = {}) {
     return checkoutRes || { intent: 'CHECKOUT', confidence: 1.0 };
   }
 
-  if (
-    ['track', 'track order', 'where is my order', 'status', 'order status'].includes(norm) ||
-    /\b(?:track|nasaan|asan|balita|status|kamusta|kumusta|update)\b.*\b(?:order|delivery|pagkain|kape)\b/i.test(rawText) ||
-    /\b(?:order|delivery)\b.*\b(?:status|balita|nasaan|asan|update)\b/i.test(rawText) ||
-    /\b(?:gaano|kailan|kelan|oras|katagal)\b.*\b(?:bago|dumating|makuha|ma kuha|deliver|order)\b/i.test(rawText)
-  ) {
-    if ((process.env.NODE_ENV !== 'test' || global.__ENABLE_AI_SERVICE_IN_TEST__) && aiService.isAiConfigured()) {
-      const aiTurn = await executeAiAssistantTurn(psid, session, rawText);
-      if (aiTurn) return aiTurn;
-    }
-    await handleTrackOrder(psid, session);
-    return { intent: 'TRACK_ORDER', confidence: 1.0 };
+  if (isExplicitTrackOrderRequest(rawText, norm)) {
+    const trackReply = await handleTrackOrder(psid, session, rawText);
+    return { intent: 'TRACK_ORDER', confidence: 1.0, replyLog: trackReply || 'Checked order status' };
   }
 
   // Stage 1: Dining Mode selection or change of mind
@@ -8456,19 +8526,40 @@ async function handleStage5Confirmation(psid, session, options = {}) {
 /**
  * Track latest order
  */
-async function handleTrackOrder(psid, session) {
-  // 1. First look for active, non-terminal orders
-  const [activeRows] = await db.query(
-    `SELECT o.order_number, o.status, o.total_amount, o.order_type, d.status as delivery_status
-     FROM orders o
-     JOIN customers c ON c.id = o.customer_id
-     LEFT JOIN deliveries d ON d.order_id = o.id
-     WHERE c.psid = ? AND LOWER(o.status) NOT IN ('cancelled', 'voided', 'delivered', 'completed')
-     ORDER BY o.created_at DESC LIMIT 1`,
-    [psid]
-  );
+async function handleTrackOrder(psid, session, rawText = '') {
+  let o = null;
 
-  let o = (activeRows && activeRows.length > 0) ? activeRows[0] : null;
+  // 0. If customer explicitly referenced an order number (e.g. "#DNR-20261207-3144"), look up that exact order first
+  const explicitOrderMatch = String(rawText || '').match(/#?(DNR-\d{8}-\d{4})/i);
+  if (explicitOrderMatch) {
+    const targetOrderNum = explicitOrderMatch[1].toUpperCase();
+    const [exactRows] = await db.query(
+      `SELECT o.order_number, o.status, o.total_amount, o.order_type, d.status as delivery_status
+       FROM orders o
+       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN deliveries d ON d.order_id = o.id
+       WHERE c.psid = ? AND UPPER(o.order_number) = ?
+       LIMIT 1`,
+      [psid, targetOrderNum]
+    );
+    if (exactRows && exactRows.length > 0) {
+      o = exactRows[0];
+    }
+  }
+
+  // 1. First look for active, non-terminal orders
+  if (!o) {
+    const [activeRows] = await db.query(
+      `SELECT o.order_number, o.status, o.total_amount, o.order_type, d.status as delivery_status
+       FROM orders o
+       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN deliveries d ON d.order_id = o.id
+       WHERE c.psid = ? AND LOWER(o.status) NOT IN ('cancelled', 'voided', 'delivered', 'completed')
+       ORDER BY o.created_at DESC, o.id DESC LIMIT 1`,
+      [psid]
+    );
+    o = (activeRows && activeRows.length > 0) ? activeRows[0] : null;
+  }
 
   // 1b. Check if session has a pending GCash checkout awaiting payment proof
   if (!o && (session.checkout_step === 'AWAITING_PAYMENT_PROOF' || session.pendingGCashOrder || session.state === 'AWAITING_PAYMENT_PROOF')) {
@@ -8504,15 +8595,16 @@ async function handleTrackOrder(psid, session) {
         noActiveMsg,
         [{ title: '☕ Menu', payload: 'MENU_HOME' }]
       );
-      return;
+      return noActiveMsg;
     }
 
+    const emptyTrackMsg = "Wala po kayong aktibong order sa ngayon. Nais niyo po bang mag-order?";
     await sendQuickReplies(
       psid,
-      "Wala po kayong aktibong order sa ngayon. Nais niyo po bang mag-order?",
+      emptyTrackMsg,
       [{ title: '☕ Menu', payload: 'MENU_HOME' }]
     );
-    return;
+    return emptyTrackMsg;
   }
   let statusText = 'Pending Approval (kasalukuyang sinusuri at bine-verify ng cashier ang inyong order at payment bago ipasa sa kusina, karaniwang 2-5 minuto)';
   if (o.status === 'preparing') {
@@ -8542,8 +8634,9 @@ async function handleTrackOrder(psid, session) {
     session.activeOrderNumber = o.order_number;
   }
 
-  const replyMsg = `Status ng inyong Order #${o.order_number}:\nIto po ay ${statusText}!${etaText}\nTotal: ₱${parseFloat(o.total_amount).toFixed(2)} (${o.order_type.toUpperCase()}).`;
+  const replyMsg = `Status ng inyong Order #${o.order_number}:\nIto po ay ${statusText}!${etaText}\nTotal: ₱${parseFloat(o.total_amount).toFixed(2)} (${String(o.order_type || 'delivery').toUpperCase()}).`;
   await sendTextMessage(psid, replyMsg);
+  return replyMsg;
 }
 
 function formatItemListText(items) {
@@ -9957,6 +10050,7 @@ module.exports = {
   isExplicitCheckoutRequest,
   isOrderIssueComplaint,
   handleOrderIssueComplaint,
+  isExplicitTrackOrderRequest,
   parsePoliteDiningModeSelection,
   buildLiveStoreHoursReply
 };

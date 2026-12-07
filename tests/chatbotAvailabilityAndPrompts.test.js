@@ -471,6 +471,46 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.strictEqual(nlpEngine.isOrderIssueComplaint('pa order ako ng 1 Classic Burger', '', session), false);
   });
 
+  await t.test('13. Multi-item direct order ("1 biscoff cheesecake, 1 oreo milktea") adds items in fallback, and Order Status updates ("Update sa order ko", "#DNR-...") return live order status', async () => {
+    // 13a. Multi-item direct order via emergency fallback -> BATCH_CART_ADD, never generic greeting
+    clearSent();
+    const multiPsid = 'TEST_MULTI_ITEM_FALLBACK_1';
+    const multiSession = await getSession(multiPsid);
+    multiSession.cart = [];
+    const multiRes = await nlpEngine.handleEmergencyBaristaFallback(multiPsid, multiSession, '1 biscoff cheesecake, 1 oreo milktea');
+    assert.strictEqual(multiRes.intent, 'BATCH_CART_ADD');
+    assert.ok(multiSession.cart.length >= 1, 'At least Biscoff Cheesecake / Oreo item must be added to cart');
+    assert.doesNotMatch(multiRes.replyLog || '', /Nandito po ako upang tulungan/i);
+
+    // 13b. Seed an active order #DNR-20261207-3144 for customer and test all 3 status inquiries from screenshot
+    const trackPsid = 'TEST_TRACK_ORDER_LIVE_1';
+    const [custIns] = await db.query(
+      `INSERT INTO customers (psid, first_name, last_name) VALUES (?, 'Sam', 'Tester')`,
+      [trackPsid]
+    );
+    const custId = custIns.insertId;
+    await db.query(
+      `INSERT INTO orders (order_number, customer_id, order_type, dining_mode, status, subtotal, delivery_fee, total_amount, payment_status)
+       VALUES ('DNR-20261207-3144', ?, 'delivery', 'Delivery', 'pending', 169.00, 57.21, 226.21, 'pending')`,
+      [custId]
+    );
+    const trackSession = await getSession(trackPsid);
+
+    for (const trackPhrase of [
+      'Update sa order ko',
+      'Ano na update sa order ko, nag order na ako diba',
+      'Ano update sa order #DNR-20261207-3144',
+      'naka order na ko ah'
+    ]) {
+      clearSent();
+      const tr = await nlpEngine.handleEmergencyBaristaFallback(trackPsid, trackSession, trackPhrase);
+      assert.strictEqual(tr.intent, 'TRACK_ORDER', `Failed for "${trackPhrase}"`);
+      assert.match(tr.replyLog || '', /DNR-20261207-3144/, `Must return live order number for "${trackPhrase}"`);
+      assert.match(tr.replyLog || '', /Pending Approval/i, `Must show live Pending Approval status for "${trackPhrase}"`);
+      assert.doesNotMatch(tr.replyLog || '', /Pakisabi lamang po ang pangalan ng item at dami/i);
+    }
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
