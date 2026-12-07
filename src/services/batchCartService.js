@@ -93,8 +93,8 @@ function executeBatchAdd(cart, text, menuItems = []) {
   clean = clean.replace(/\b(?:po|paki|pakisuyo|pwede(?:\s+po)?(?:\s+pa)?)\b/gi, ' ');
   clean = clean.replace(/^\s*(?:(?:nga|ako|po|din|rin|lang|muna)\s+)*(?:ng|nang|yung|ung|mga)\s+/gi, ' ').trim();
 
-  // Split on conjunctions, commas, OR lookaheads for digits/number words
-  const splitRegex = /(?:,\s*|\s+(?:and|tsaka|saka|tapos|pati|\bat\b|\+)\s*|(?<=\S)\s+(?=(?:\d+|isang?|dalawang?|tatlong?|apat(?: na)?|limang?|anim(?: na)?|pitong?|walong?|siyam(?: na)?|sampung?|one|two|three|four|five|six|seven|eight|nine|ten)\b))/i;
+  // Split on conjunctions, commas, OR lookaheads for leading digits/number words followed by an item name
+  const splitRegex = /(?:,\s*|\s+(?:and|tsaka|saka|tapos|pati|\bat\b|\+)\s*|(?<=\S)\s+(?=(?:\d+|isang?|dalawang?|tatlong?|apat(?: na)?|limang?|anim(?: na)?|pitong?|walong?|siyam(?: na)?|sampung?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?!(?:and|at|tsaka|saka|tapos|pati|po|lang|nga|muna|na\s+lang|please|pls|pcs?|pieces?|orders?|cups?)\b)[a-zA-Z]))/i;
 
   const segments = clean.split(splitRegex).map(s => s.trim()).filter(Boolean);
   const addedItems = [];
@@ -111,6 +111,17 @@ function executeBatchAdd(cart, text, menuItems = []) {
       const wordKey = qtyMatch[1].toLowerCase().trim();
       qty = NUMBER_WORDS[wordKey] || parseInt(wordKey, 10) || 1;
       itemQuery = (qtyMatch[2] || '').trim();
+    } else {
+      const rawLower = rawSeg.toLowerCase().trim();
+      const isExactMenu = Array.isArray(menuItems) && menuItems.some(m => String(m.name || '').toLowerCase().trim() === rawLower);
+      if (!isExactMenu) {
+        const trailingQtyMatch = rawSeg.match(/^(.+?)\s+(?:x\s*)?(\d{1,2}|isang?|dalawang?|tatlong?|apat|limang?|anim|pitong?|walong?|siyam|sampung?|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:pcs?|pieces?|orders?|cups?|lang|po|nga|muna|na\s*lang|please|pls))*$/i);
+        if (trailingQtyMatch && trailingQtyMatch[1].trim().length >= 3) {
+          const wordKey = trailingQtyMatch[2].toLowerCase().trim();
+          qty = NUMBER_WORDS[wordKey] || parseInt(wordKey, 10) || 1;
+          itemQuery = trailingQtyMatch[1].trim();
+        }
+      }
     }
 
     itemQuery = itemQuery

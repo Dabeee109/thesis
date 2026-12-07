@@ -3730,8 +3730,14 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
   const correctionMatch = raw.match(/^\s*([a-z0-9\s'-]{2,40}?)\s+(?:hindi|di|not)\s+([a-z0-9\s'-]{2,40})\s*$/i);
   const isOrderVerb = allowOrderPhrases && /\b(?:pa[\s-]?order|paorder|pa[\s-]?add|paadd|pa[\s-]?dagdag|padagdag|idagdag|dagdag(?:\s*(?:po|nga|ako))*\s+ng|mag[\s-]?order|umorder|pabili|ibili|bibili|gusto\s*ko(?:\s*(?:lang|po|sanang|sana))*\s*(?:mag[\s-]?order|umorder|ng)|kuha\s*(?:ako|ng)|kunin\s*(?:ko|ang)|order(?:in)?(?:\s*po)?\s+ng|add(?:\s*(?:po|nga|ako))*\s+ng|i[\s-]?add|padeliver(?:\s*ng)?|i\s*want|can\s*i\s*(?:get|order|have)|give\s*me)\b/i.test(raw);
   const qtyLedMatch = allowOrderPhrases && raw.match(/^\s*(?:(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|po|boss|ate|kuya|sir|maam)\s*,?\s*)*(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\s+([a-z0-9][a-z0-9\s'&-]{1,40})\s*$/i);
+  const rawQtyTrailMatch = allowOrderPhrases && !qtyLedMatch && raw.match(/^\s*(?:(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|po|boss|ate|kuya|sir|maam)\s*,?\s*)*([a-z][a-z0-9\s'&-]{2,40}?)\s+(?:x\s*)?(\d{1,2}|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|limang|lima|one|two|three)(?:\s*(?:pcs?|pieces?|orders?|cups?|lang|po|nga|muna|na\s*lang|please|pls))*\s*$/i);
+  const qtyTrailMatch = rawQtyTrailMatch &&
+    !/\b(?:table|option|step|choice|number|pm|am|oras|time|min|mins|minutes|hours|km|pesos|php)\b/i.test(rawQtyTrailMatch[1]) &&
+    !/^two$/i.test(rawQtyTrailMatch[1].trim())
+    ? rawQtyTrailMatch
+    : null;
 
-  const isOrderPhrase = !isAvailQuestion && !isMissingItemQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch);
+  const isOrderPhrase = !isAvailQuestion && !isMissingItemQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch || qtyTrailMatch);
   if (!isAvailQuestion && !isMissingItemQuestion && !correctionMatch && !isOrderPhrase) return null;
 
   // Exclude non-product operational/policy questions
@@ -3752,6 +3758,8 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
     queried = correctionMatch[1].trim();
   } else if (qtyLedMatch && !isAvailQuestion && !isOrderVerb) {
     queried = qtyLedMatch[1].trim();
+  } else if (qtyTrailMatch && !isAvailQuestion && !isOrderVerb) {
+    queried = qtyTrailMatch[1].trim();
   } else {
     queried = raw
       .replace(/[?!.,]+/g, ' ')
@@ -4158,6 +4166,18 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
             } else if (wordPrefix) {
               qty = wordQtyMap[wordPrefix[1].toLowerCase()] || 1;
               cleanSeg = wordPrefix[2].trim();
+            } else {
+              // Trailing quantity support (e.g. "choco java chips isa", "classic burger 2", "caramel macchiato dalawa po")
+              const rawSegNorm = normalize(cleanSeg);
+              const alreadyExact = menuRows.some(m => normalize(m.name) === rawSegNorm);
+              if (!alreadyExact) {
+                const trailingQtyMatch = cleanSeg.match(/^(.+?)\s+(?:x\s*)?(\d{1,2}|isang|isa|one|dalawang|dalawa|two|tatlong|tatlo|three|apat|four|limang|lima|five)(?:\s*(?:pcs?|pieces?|orders?|cups?|lang|po|nga|muna|na\s*lang|please|pls))*$/i);
+                if (trailingQtyMatch && trailingQtyMatch[1].trim().length >= 3) {
+                  const qTok = trailingQtyMatch[2].toLowerCase();
+                  qty = wordQtyMap[qTok] || Math.max(1, parseInt(qTok, 10) || 1);
+                  cleanSeg = trailingQtyMatch[1].trim();
+                }
+              }
             }
             const segNorm = normalize(cleanSeg);
             if (!segNorm || segNorm.length < 3) {

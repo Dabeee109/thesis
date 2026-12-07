@@ -628,6 +628,49 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(singleRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
   });
 
+  await t.test('18. Trailing quantity orders ("choco java chips isa", "classic burger dalawa", "latte isa") work cleanly without breaking "Two Two"', async () => {
+    // 18a. "choco java chips isa" -> adds 1x Choco Java Chips and prompts drink add-ons
+    clearSent();
+    const psid1 = 'TEST_TRAILING_QTY_DRINK_1';
+    const session1 = await getSession(psid1);
+    session1.cart = [];
+    const drinkRes = await nlpEngine.handleEmergencyBaristaFallback(psid1, session1, 'choco java chips isa');
+    assert.strictEqual(drinkRes.intent, 'ORDER_ITEM');
+    assert.strictEqual(session1.cart.length, 1);
+    assert.match(session1.cart[0].name, /Choco Java Chips/i);
+    assert.strictEqual(session1.cart[0].quantity, 1);
+    assert.match(drinkRes.replyLog || '', /Naidagdag na po ang 1x Choco Java Chips/i);
+    assert.doesNotMatch(drinkRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+
+    // 18b. "classic burger dalawa" -> adds 2x Classic Burger
+    clearSent();
+    const psid2 = 'TEST_TRAILING_QTY_FOOD_1';
+    const session2 = await getSession(psid2);
+    session2.cart = [];
+    const foodRes = await nlpEngine.handleEmergencyBaristaFallback(psid2, session2, 'classic burger dalawa');
+    assert.strictEqual(foodRes.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session2.cart.length, 1);
+    assert.match(session2.cart[0].name, /Classic Burger/i);
+    assert.strictEqual(session2.cart[0].quantity, 2);
+
+    // 18c. "latte isa" -> reports latte is unavailable instead of generic greeting
+    clearSent();
+    const unavailRes = await nlpEngine.handleEmergencyBaristaFallback(psid2, session2, 'latte isa');
+    assert.strictEqual(unavailRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(unavailRes.replyLog || '', /wala po kaming latte/i);
+    assert.doesNotMatch(unavailRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+
+    // 18d. Exact menu item "Two Two" must NOT lose its second word
+    clearSent();
+    const psid3 = 'TEST_TRAILING_QTY_TWOTWO_1';
+    const session3 = await getSession(psid3);
+    session3.cart = [];
+    const twoRes = await nlpEngine.handleEmergencyBaristaFallback(psid3, session3, 'Two Two');
+    assert.strictEqual(session3.cart.length, 1);
+    assert.match(session3.cart[0].name, /^Two Two$/i);
+    assert.strictEqual(session3.cart[0].quantity, 1);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
