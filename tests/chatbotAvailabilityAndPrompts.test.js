@@ -511,6 +511,30 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     }
   });
 
+  await t.test('14. Bare & newline-separated menu item names ("Garlic shrimp pizza\\nHungarian pizza") add items to cart cleanly (never generic greeting)', async () => {
+    clearSent();
+    const psid = 'TEST_NEWLINE_PIZZA_1';
+    const session = await getSession(psid);
+    session.cart = [];
+
+    const res = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Garlic shrimp pizza\nHungarian pizza');
+    assert.strictEqual(res.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session.cart.length, 2, 'Both Garlic Shrimp Pizza and Hungarian Pizza must be added to cart');
+    assert.ok(session.cart.some(c => /Garlic Shrimp Pizza/i.test(c.name)));
+    assert.ok(session.cart.some(c => /Hungarian Pizza/i.test(c.name)));
+    assert.doesNotMatch(res.replyLog || '', /Nandito po ako upang tulungan/i);
+
+    // Single bare drink name ("Biscoff Cheesecake") adds to cart & prompts add-ons
+    clearSent();
+    const psid2 = 'TEST_BARE_DRINK_1';
+    const session2 = await getSession(psid2);
+    session2.cart = [];
+    const res2 = await nlpEngine.handleEmergencyBaristaFallback(psid2, session2, 'Biscoff Cheesecake');
+    assert.strictEqual(res2.intent, 'ORDER_ITEM');
+    assert.strictEqual(session2.cart.length, 1);
+    assert.match(res2.replyLog || '', /Naidagdag na po ang 1x Biscoff Cheesecake/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
