@@ -3788,7 +3788,8 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
 
     const itemsList = Array.isArray(allItems) ? allItems : [];
     const availableItems = itemsList.filter(i => (i.is_available === 1 || i.is_available === true) && Number(i.stock_quantity ?? 50) > 0);
-    const queriedNorm = normalize(queried);
+    const normalizeMenuUnit = (s) => normalize(String(s || '').replace(/(\d)(pcs?|pieces?)\b/gi, '$1 $2'));
+    const queriedNorm = normalizeMenuUnit(queried);
     const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const hasWholePhrase = (haystack, needle) => {
       if (!haystack || !needle) return false;
@@ -3796,10 +3797,10 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
     };
 
     // 1. Strict exact or whole-word phrase match (prevents "latte" matching "Platter A")
-    let matchedItem = itemsList.find(i => normalize(i.name) === queriedNorm);
+    let matchedItem = itemsList.find(i => normalizeMenuUnit(i.name) === queriedNorm);
     if (!matchedItem && queriedNorm.length >= 3) {
       matchedItem = itemsList.find(i => {
-        const iNorm = normalize(i.name);
+        const iNorm = normalizeMenuUnit(i.name);
         return hasWholePhrase(iNorm, queriedNorm) || hasWholePhrase(queriedNorm, iNorm);
       });
     }
@@ -4160,6 +4161,8 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
             let cleanSeg = seg.replace(/^(?:[-•*]\s*)/, '').trim();
             const numPrefix = cleanSeg.match(/^(\d{1,2})\s*x?\s+(.+)$/i);
             const wordPrefix = !numPrefix && cleanSeg.match(/^(isang|isa|one|dalawang|dalawa|two|tatlong|tatlo|three|apat|four|limang|lima|five)\s+(.+)$/i);
+            const normalizeMenuUnit = (s) => normalize(String(s || '').replace(/(\d)(pcs?|pieces?)\b/gi, '$1 $2'));
+            const stripParenBase = (s) => normalizeMenuUnit(String(s || '').replace(/\s*\([^)]*\)\s*/g, ' '));
             if (numPrefix) {
               qty = Math.max(1, parseInt(numPrefix[1], 10) || 1);
               cleanSeg = numPrefix[2].trim();
@@ -4168,8 +4171,8 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
               cleanSeg = wordPrefix[2].trim();
             } else {
               // Trailing quantity support (e.g. "choco java chips isa", "classic burger 2", "caramel macchiato dalawa po")
-              const rawSegNorm = normalize(cleanSeg);
-              const alreadyExact = menuRows.some(m => normalize(m.name) === rawSegNorm);
+              const rawSegNorm = normalizeMenuUnit(cleanSeg);
+              const alreadyExact = menuRows.some(m => normalizeMenuUnit(m.name) === rawSegNorm);
               if (!alreadyExact) {
                 const trailingQtyMatch = cleanSeg.match(/^(.+?)\s+(?:x\s*)?(\d{1,2}|isang|isa|one|dalawang|dalawa|two|tatlong|tatlo|three|apat|four|limang|lima|five)(?:\s*(?:pcs?|pieces?|orders?|cups?|lang|po|nga|muna|na\s*lang|please|pls))*$/i);
                 if (trailingQtyMatch && trailingQtyMatch[1].trim().length >= 3) {
@@ -4179,12 +4182,19 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
                 }
               }
             }
-            const segNorm = normalize(cleanSeg);
+            const segNorm = normalizeMenuUnit(cleanSeg);
             if (!segNorm || segNorm.length < 3) {
               allSegmentsMatched = false;
               break;
             }
-            let exact = menuRows.find(m => normalize(m.name) === segNorm);
+            let exact = menuRows.find(m => normalizeMenuUnit(m.name) === segNorm);
+            if (!exact) {
+              // Unique parenthetical base-name match (e.g. "Burger steak" -> "Burger Steak (2 pcs)", "Nuggets" -> "Nuggets (12 pcs)")
+              const baseMatches = menuRows.filter(m => /\([^)]*\)/.test(m.name || '') && stripParenBase(m.name) === segNorm);
+              if (baseMatches.length === 1) {
+                exact = baseMatches[0];
+              }
+            }
             if (!exact) {
               // Smart 1-letter typo tolerance for bare/newline items (e.g. "Hugarian pizza" -> "Hungarian Pizza")
               const calcEdit = (a, b) => {

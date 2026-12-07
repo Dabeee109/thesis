@@ -671,6 +671,49 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.strictEqual(session3.cart[0].quantity, 1);
   });
 
+  await t.test('19. Bare parenthetical base names ("Burger steak") and glued unit counts ("1 burger steak 2pcs", "burger steak 2pcs") match Burger Steak (2 pcs) cleanly', async () => {
+    // 19a. Bare "Burger steak" -> adds 1x Burger Steak (2 pcs) instead of generic greeting
+    clearSent();
+    const psid1 = 'TEST_BURGER_STEAK_BARE_1';
+    const session1 = await getSession(psid1);
+    session1.cart = [];
+    const bareRes = await nlpEngine.handleEmergencyBaristaFallback(psid1, session1, 'Burger steak');
+    assert.strictEqual(bareRes.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session1.cart.length, 1);
+    assert.match(session1.cart[0].name, /Burger Steak \(2 pcs\)/i);
+    assert.strictEqual(session1.cart[0].quantity, 1);
+    assert.doesNotMatch(bareRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+
+    // 19b. "1 burger steak 2pcs" -> adds 1x Burger Steak (2 pcs), NEVER "wala po kaming burger steak 2pcs"
+    clearSent();
+    const psid2 = 'TEST_BURGER_STEAK_2PCS_1';
+    const session2 = await getSession(psid2);
+    session2.cart = [];
+    const gluedRes = await nlpEngine.handleEmergencyBaristaFallback(psid2, session2, '1 burger steak 2pcs');
+    assert.strictEqual(gluedRes.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session2.cart.length, 1);
+    assert.match(session2.cart[0].name, /Burger Steak \(2 pcs\)/i);
+    assert.strictEqual(session2.cart[0].quantity, 1);
+    assert.doesNotMatch(gluedRes.replyLog || '', /wala po kaming/i);
+
+    // 19c. "burger steak 2pcs" (no leading 1) -> adds 1x (NOT 2x!) Burger Steak (2 pcs)
+    clearSent();
+    const psid3 = 'TEST_BURGER_STEAK_2PCS_NOQTY_1';
+    const session3 = await getSession(psid3);
+    session3.cart = [];
+    const noQtyRes = await nlpEngine.handleEmergencyBaristaFallback(psid3, session3, 'burger steak 2pcs');
+    assert.strictEqual(noQtyRes.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session3.cart.length, 1);
+    assert.match(session3.cart[0].name, /Burger Steak \(2 pcs\)/i);
+    assert.strictEqual(session3.cart[0].quantity, 1);
+
+    // 19d. Availability question "May burger steak 2pcs po kayo?" confirms availability
+    clearSent();
+    const availRes = await nlpEngine.handleEmergencyBaristaFallback(psid3, session3, 'May burger steak 2pcs po kayo?');
+    assert.strictEqual(availRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(availRes.replyLog || '', /Opo! Available po ang aming Burger Steak \(2 pcs\)/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
