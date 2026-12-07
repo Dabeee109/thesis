@@ -813,27 +813,8 @@
             </div>
           </div>
 
-          <div>
-            <!-- Top Selling Items -->
-            <div class="card">
-              <h3 style="font-size: 1.1rem; margin-bottom: 16px;">Top Selling Menu Items</h3>
-              <div class="table-container" style="margin-top: 0;">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Item Name</th>
-                      <th>Units Sold</th>
-                      <th>Revenue</th>
-                    </tr>
-                  </thead>
-                  <tbody id="report-top-items-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
           <!-- Filtered Sales Transactions Ledger (with Mode of Payment & Rider/Delivery Fee Columns) -->
-          <div id="report-transactions-card" class="card" style="margin-top: 24px;">
+          <div id="report-transactions-card" class="card">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
               <div>
                 <h3 style="font-size: 1.1rem; margin: 0; display: flex; align-items: center; gap: 8px;">
@@ -868,6 +849,23 @@
                     <td colspan="9" style="text-align: center; padding: 22px; color: var(--text-muted);">Loading sales transactions...</td>
                   </tr>
                 </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Top Selling Items -->
+          <div class="card" style="margin-top: 24px;">
+            <h3 style="font-size: 1.1rem; margin-bottom: 16px;">Top Selling Menu Items</h3>
+            <div class="table-container" style="margin-top: 0;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Item Name</th>
+                    <th>Units Sold</th>
+                    <th>Revenue</th>
+                  </tr>
+                </thead>
+                <tbody id="report-top-items-tbody"></tbody>
               </table>
             </div>
           </div>
