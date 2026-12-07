@@ -43,7 +43,7 @@ function isMultiItemOrderText(text) {
   const t = text.trim();
   if (!t) return false;
 
-  const foodKeywords = /\b(?:pizza|burger|fries|ribs|matcha|tea|coffee|latte|milktea|nachos|chicken|wings|pasta|spaghetti|carbonara|rice|silog|steak|quesadilla|nuggets|drinks?|meals?|ulam|kape)\b/i;
+  const foodKeywords = /\b(?:pizza|burger|fries|ribs|matcha|tea|coffee|latte|americano|espresso|cappuccino|mocha|macchiato|frappe|biscoff|cheesecake|oreo|yakult|alcapone|choco|java|milktea|nachos|chicken|wings|pasta|spaghetti|carbonara|lasagna|macaroni|rice|silog|tapa|tocino|steak|quesadilla|nuggets|sandwich|hotdog|wrap|flatbread|drinks?|meals?|ulam|kape)\b/i;
 
   const commaSegments = t.split(',').map(s => s.trim()).filter(Boolean);
   if (commaSegments.length >= 2) {
@@ -53,9 +53,9 @@ function isMultiItemOrderText(text) {
     }
   }
 
-  // Conjunctions connecting multiple items (e.g., "1 burger and 1 fries", "pizza tsaka milktea")
-  if (/\b(?:and|tsaka|saka|tapos|pati|\+)\b/i.test(t)) {
-    const conjParts = t.split(/\b(?:and|tsaka|saka|tapos|pati|\+)\b/i).map(s => s.trim()).filter(Boolean);
+  // Conjunctions connecting multiple items (e.g., "1 burger and 1 fries", "pizza tsaka milktea", "biscoff cheesecake and isang americano")
+  if (/\b(?:and|at|tsaka|saka|tapos|pati|\+)\b/i.test(t)) {
+    const conjParts = t.split(/\b(?:and|at|tsaka|saka|tapos|pati|\+)\b/i).map(s => s.trim()).filter(Boolean);
     const foodCount = conjParts.filter(p => foodKeywords.test(p)).length;
     if (foodCount >= 2) {
       return true;
@@ -91,7 +91,7 @@ function executeBatchAdd(cart, text, menuItems = []) {
   let clean = text.trim();
   clean = clean.replace(BATCH_ADD_REGEX, ' ');
   clean = clean.replace(/\b(?:po|paki|pakisuyo|pwede(?:\s+po)?(?:\s+pa)?)\b/gi, ' ');
-  clean = clean.replace(/^\s*(?:ng|yung|mga)\s+/gi, ' ').trim();
+  clean = clean.replace(/^\s*(?:(?:nga|ako|po|din|rin|lang|muna)\s+)*(?:ng|nang|yung|ung|mga)\s+/gi, ' ').trim();
 
   // Split on conjunctions, commas, OR lookaheads for digits/number words
   const splitRegex = /(?:,\s*|\s+(?:and|tsaka|saka|tapos|pati|\bat\b|\+)\s*|(?<=\S)\s+(?=(?:\d+|isang?|dalawang?|tatlong?|apat(?: na)?|limang?|anim(?: na)?|pitong?|walong?|siyam(?: na)?|sampung?|one|two|three|four|five|six|seven|eight|nine|ten)\b))/i;
@@ -122,8 +122,24 @@ function executeBatchAdd(cart, text, menuItems = []) {
 
     // Direct fuzzy match against menuItems
     const matchRes = matchItems(itemQuery, menuItems);
-    if (matchRes && matchRes.matches && matchRes.matches.length > 0) {
-      const matched = matchRes.matches[0];
+    let matched = (matchRes && matchRes.matches && matchRes.matches.length > 0) ? matchRes.matches[0] : null;
+    if (matched) {
+      // Guard against false mid-word substring matches (e.g., "latte" inside "Platter A")
+      const qTrim = itemQuery.toLowerCase().trim();
+      const targetObj = matched.item || matched;
+      const tName = String(targetObj.name || '').toLowerCase();
+      if (!/\s/.test(qTrim) && qTrim.length >= 3) {
+        const escapedQ = qTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const wholeWordRx = new RegExp(`(?:^|\\b)${escapedQ}(?:\\b|$)`, 'i');
+        const aliasesStr = Array.isArray(targetObj.aliases)
+          ? targetObj.aliases.join(' ')
+          : String(targetObj.synonyms || '');
+        if (tName.includes(qTrim) && !wholeWordRx.test(tName) && !wholeWordRx.test(aliasesStr)) {
+          matched = null;
+        }
+      }
+    }
+    if (matched) {
       const targetItem = matched.item || matched;
       const unitPrice = parseFloat(targetItem.price || 0);
 
@@ -156,6 +172,19 @@ function executeBatchAdd(cart, text, menuItems = []) {
         price: unitPrice,
         lineTotal: unitPrice * qty
       });
+    } else {
+      // Track unrecognized product-like segments so callers can inform the customer instead of silently dropping them
+      const isNonProductClause =
+        /\b(?:gcash|g-?cash|cash|cod|xendit|maya|payment|bayad|deliver|delivery|padeliver|pakideliver|pickup|pick\s*up|takeout|take\s*out|dine\s*in|address|landmark|street|st\.?|brgy|barangay|tondo|manila|city|tapat|malapit|ako\s+si|pangalan|name|phone|contact|number|arriving|note|notes|pm|am|checkout|check\s*out|menu|cart|cancel|remove|alisin|tanggalin)\b/i.test(itemQuery) ||
+        /\b09\d{7,}\b|\b\d{4,}\b/.test(rawSeg) ||
+        /^(?:hello|hi|hey|po|please|pls|thanks|thank\s*you|salamat|sige|oo|opo|ok|okay|yes|no|hindi|wala|ako|ko|lang|muna|din|rin|pa|na|naman|dito|diyan|jan|sa|ng|ang|yung|ung|mga|order|paorder|pabili|padala|pakideliver|deliver|add|dagdag)$/i.test(itemQuery) ||
+        itemQuery.length < 3 ||
+        itemQuery.length > 40 ||
+        itemQuery.split(/\s+/).length > 4;
+      if (!isNonProductClause) {
+        if (!addedItems.unmatchedItems) addedItems.unmatchedItems = [];
+        addedItems.unmatchedItems.push(itemQuery);
+      }
     }
   }
 

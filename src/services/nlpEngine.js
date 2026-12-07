@@ -3648,8 +3648,70 @@ function buildLiveStoreHoursReply(storeSchedule, storeSettings) {
 }
 
 /**
+ * Build a concise, grounded Tagalog notice for item(s) requested in an order that do not exist on Diner's Cafe menu.
+ */
+function buildUnavailableItemsNotice(unmatchedItems = [], menuRows = []) {
+  const cleaned = Array.from(new Set(
+    (Array.isArray(unmatchedItems) ? unmatchedItems : [])
+      .map(s => String(s || '').trim())
+      .filter(Boolean)
+  ));
+  if (cleaned.length === 0) return '';
+
+  const availableItems = (Array.isArray(menuRows) ? menuRows : [])
+    .filter(i => (i.is_available === 1 || i.is_available === true) && Number(i.stock_quantity ?? 50) > 0);
+
+  const combinedNorm = normalize(cleaned.join(' '));
+  let inferredCategoryKeyword = null;
+  if (/\b(?:latte|espresso|cappuccino|americano|mocha|frappe|kape|coffee|milktea|milk\s*tea|tea|matcha|shake|smoothie|juice|soda|drink|inumin)\b/i.test(combinedNorm)) {
+    inferredCategoryKeyword = 'drink';
+  } else if (/\b(?:chicken|manok|wings|drumstick|nuggets)\b/i.test(combinedNorm)) {
+    inferredCategoryKeyword = 'chicken';
+  } else if (/\b(?:burger|sandwich|hotdog|slider)\b/i.test(combinedNorm)) {
+    inferredCategoryKeyword = 'burger';
+  } else if (/\b(?:pizza|flatbread|calzone)\b/i.test(combinedNorm)) {
+    inferredCategoryKeyword = 'pizza';
+  } else if (/\b(?:pasta|spaghetti|carbonara|lasagna|noodles|ramen)\b/i.test(combinedNorm)) {
+    inferredCategoryKeyword = 'pasta';
+  }
+
+  let altText = '';
+  if (availableItems.length > 0 && inferredCategoryKeyword) {
+    let pool = availableItems.filter(i =>
+      String(i.category_name || i.category || '').toLowerCase().includes(inferredCategoryKeyword) ||
+      normalize(i.name).includes(inferredCategoryKeyword)
+    );
+    if (pool.length < 2) pool = availableItems;
+    if (inferredCategoryKeyword === 'drink') {
+      const wantsCoffee = /\b(?:latte|espresso|cappuccino|americano|mocha|kape|coffee)\b/i.test(combinedNorm);
+      pool = [...pool].sort((a, b) => {
+        const scoreOf = (name) => {
+          if (wantsCoffee) {
+            if (/macchiato|coffee|espresso|latte|mocha|americano/i.test(name)) return 0;
+            if (/signature|java/i.test(name)) return 1;
+            return 2;
+          }
+          return /macchiato|signature|java|coffee|espresso/i.test(name) ? 0 : 1;
+        };
+        return scoreOf(a.name) - scoreOf(b.name);
+      });
+    }
+    const alts = pool.slice(0, 3);
+    if (alts.length > 0) {
+      const formattedAlts = formatItemListText(alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`));
+      altText = inferredCategoryKeyword === 'drink'
+        ? ` Sa halip, available po sa aming Drinks & Milktea ang ${formattedAlts}.`
+        : ` Sa halip, available po ngayon ang aming ${formattedAlts}.`;
+    }
+  }
+
+  const itemList = formatItemListText(cleaned);
+  return `Paumanhin po, wala po kaming ${itemList} sa menu ng Diner's Cafe.${altText}`;
+}
+
+/**
  * Check LIVE product availability against the database when a customer asks or tries to order:
- * e.g. "May hollowblocks po kayo?", "Meron ba kayong latte?", "latte hindi platter A",
+ * e.g. "May hollowblocks po kayo?", "Meron ba kayong latte?", "latte hindi platter A", "Asan ang americano?",
  * "pa add nga ako ng latte", "Hello pa order po ng isang latte", "isang latte", "Gusto ko lang mag order ng isang latte".
  * Uses strict whole-word matching so "latte" never falsely matches "Platter A".
  */
@@ -3658,13 +3720,19 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
   if (!raw) return null;
 
   const allowOrderPhrases = Boolean(options && options.allowOrderPhrases);
-  const isAvailQuestion = /\b(?:may|meron(?:\s*ba)?|mayroon|available\s*(?:pa\s*)?ba|do\s*you\s*(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba|tinda\s*(?:po\s*)?ba|may\s*tinda)\b/i.test(raw);
+  const sessionCtx = options && options.session ? options.session : null;
+  const isAvailQuestion = /\b(?:may|meron(?:\s*ba)?|mayroon|available\s*(?:pa\s*)?ba|wala\s*(?:po\s*)?ba\s*(?:kayong|kayo\s*ng)|do\s*you\s*(?:have|sell|serve)|nagtitinda\s*(?:po\s*)?ba|tinda\s*(?:po\s*)?ba|may\s*tinda)\b/i.test(raw);
+  const missingItemMatch = raw.match(/^\s*(?:(?:ay|eh|teka|wait|uy|boss|ate|kuya|sir|maam)\s*,?\s*)*(?:(?:asan|nasaan|where(?:'s|\s+is|\s+are)?)|(?:bakit\s+(?:wala|hindi\s+(?:na-?add|nasama|kasama|naidagdag))))(?:\s+(?:na|ba|po|nga))*\s+(?:ang|yung|ung|the)?\s*([a-z0-9][a-z0-9\s'&-]{1,40}?)\s*\??$/i);
+  const isMissingItemQuestion = Boolean(
+    missingItemMatch &&
+    !/\b(?:kayo|store|shop|cafe|branch|location|pwesto|address|order|delivery|rider|pagkain|food|kape|menu|cart|resibo|receipt|link|qr|ako|siya|sila)\b/i.test(normalize(raw))
+  );
   const correctionMatch = raw.match(/^\s*([a-z0-9\s'-]{2,40}?)\s+(?:hindi|di|not)\s+([a-z0-9\s'-]{2,40})\s*$/i);
   const isOrderVerb = allowOrderPhrases && /\b(?:pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|gusto\s*ko(?:\s*(?:lang|po|sanang|sana))*\s*(?:mag[\s-]?order|umorder|ng)|kuha\s*(?:ako|ng)|kunin\s*(?:ko|ang)|order(?:in)?(?:\s*po)?\s+ng|add(?:\s*(?:po|nga|ako))*\s+ng|i[\s-]?add|padeliver(?:\s*ng)?|i\s*want|can\s*i\s*(?:get|order|have)|give\s*me)\b/i.test(raw);
   const qtyLedMatch = allowOrderPhrases && raw.match(/^\s*(?:(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|po|boss|ate|kuya|sir|maam)\s*,?\s*)*(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\s+([a-z0-9][a-z0-9\s'&-]{1,40})\s*$/i);
 
-  const isOrderPhrase = !isAvailQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch);
-  if (!isAvailQuestion && !correctionMatch && !isOrderPhrase) return null;
+  const isOrderPhrase = !isAvailQuestion && !isMissingItemQuestion && !correctionMatch && Boolean(isOrderVerb || qtyLedMatch);
+  if (!isAvailQuestion && !isMissingItemQuestion && !correctionMatch && !isOrderPhrase) return null;
 
   // Exclude non-product operational/policy questions
   const norm = normalize(raw);
@@ -3674,7 +3742,13 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
 
   // Extract the queried product name cleanly
   let queried = '';
-  if (correctionMatch) {
+  if (isMissingItemQuestion) {
+    queried = missingItemMatch[1]
+      .replace(/[?!.,]+/g, ' ')
+      .replace(/\b(?:po|ba|ko|namin|dito|diyan|jan|ngayon)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  } else if (correctionMatch) {
     queried = correctionMatch[1].trim();
   } else if (qtyLedMatch && !isAvailQuestion && !isOrderVerb) {
     queried = qtyLedMatch[1].trim();
@@ -3682,7 +3756,7 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
     queried = raw
       .replace(/[?!.,]+/g, ' ')
       .replace(/\b(?:hello|hi|hey|good\s*(?:morning|afternoon|evening)|magandang\s*(?:araw|umaga|hapon|gabi)|kuya|ate|boss|sir|maam)\b/gi, ' ')
-      .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|can\s+i\s+(?:get|order|have)|i\s+want(?:\s+to\s+order)?|give\s+me|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
+      .replace(/\b(?:do\s+you\s+(?:have|sell|serve)|can\s+i\s+(?:get|order|have)|i\s+want(?:\s+to\s+order)?|give\s+me|nagtitinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|tinda\s*(?:po\s*)?ba\s*(?:kayo\s*)?(?:ng)?|available\s*(?:pa\s*)?(?:po\s*)?ba\s*(?:ang|yung|ung|ng)?|wala\s*(?:po\s*)?ba\s*(?:kayong|kayo\s*ng)|mayroon\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|meron\s*(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng|kayo)?|may\s*(?:tinda\s*)?(?:po\s*)?(?:ba\s*)?(?:kayong|kayo\s*ng)?)\b/gi, ' ')
       .replace(/\b(?:gusto\s*ko(?:\s*(?:lang|po|sana))*\s*(?:mag[\s-]?order|umorder|order|ng)?|pa[\s-]?order|paorder|pa[\s-]?add|paadd|mag[\s-]?order|umorder|pabili|ibili|bibili|i[\s-]?add|padeliver|kuha\s*ako|kunin\s*ko|orderin|order|add)\b/gi, ' ')
       .replace(/\b(?:\d{1,2}\s*x?|isang|isa|dalawang|dalawa|tatlong|tatlo|apat\s*na|limang|lima|one|two|three)\b/gi, ' ')
       .replace(/\b(?:po|ba|kayo|kayong|nyo|niyo|ninyo|ako|ko|nga|dito|diyan|jan|sa\s*inyo|ngayon|today|pa|ang|yung|ung|ng|nang|mga|na|din|rin|lang|muna|sana|please|pls|sige|cge|geh|oo|opo|ok|okay|okey|yes|yeah|yep|sure|tara|paki|pakisuyo|pwede|puwede|naman|ulit|uli|pala|ay|ah|eh|uhm|um|hoy|uy|wait|teka|sandali|bale|kasi|daw|raw|ha)\b/gi, ' ')
@@ -3815,21 +3889,49 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
       if (pool.length < 2) {
         pool = availableItems.filter(i => !matchedItem || i.id !== matchedItem.id);
       }
-      // Prefer coffee-like drinks first when customer asked for latte/coffee
+      // Prefer coffee-like drinks first when customer asked for latte/americano/coffee
       if (inferredCategoryKeyword === 'drink') {
+        const wantsCoffee = /\b(?:latte|espresso|cappuccino|americano|mocha|kape|coffee)\b/i.test(queriedNorm);
         const coffeeFirst = [...pool].sort((a, b) => {
-          const aScore = /macchiato|signature|java|coffee|espresso/i.test(a.name) ? 0 : 1;
-          const bScore = /macchiato|signature|java|coffee|espresso/i.test(b.name) ? 0 : 1;
-          return aScore - bScore;
+          const scoreOf = (name) => {
+            if (wantsCoffee) {
+              if (/macchiato|coffee|espresso|latte|mocha|americano/i.test(name)) return 0;
+              if (/signature|java/i.test(name)) return 1;
+              return 2;
+            }
+            return /macchiato|signature|java|coffee|espresso/i.test(name) ? 0 : 1;
+          };
+          return scoreOf(a.name) - scoreOf(b.name);
         });
         return coffeeFirst.slice(0, 3);
       }
       return pool.slice(0, 3);
     };
 
+    if (isMissingItemQuestion && sessionCtx && Array.isArray(sessionCtx.cart) && sessionCtx.cart.length > 0) {
+      const inCart = sessionCtx.cart.find(c => {
+        const cNorm = normalize(c.name || '');
+        return cNorm === queriedNorm || hasWholePhrase(cNorm, queriedNorm) || hasWholePhrase(queriedNorm, cNorm);
+      });
+      if (inCart) {
+        return {
+          found: true,
+          available: true,
+          isOrderPhrase: false,
+          inCart: true,
+          item: inCart,
+          queriedProduct: queried,
+          reply: `Nasa inyong cart na po ang ${inCart.quantity || 1}x ${inCart.name}! Gusto niyo po bang tingnan ang buong cart o magdagdag pa?`
+        };
+      }
+    }
+
     if (matchedItem) {
       const isAvail = (matchedItem.is_available === 1 || matchedItem.is_available === true) && Number(matchedItem.stock_quantity ?? 50) > 0;
       if (isAvail) {
+        const availReply = isMissingItemQuestion
+          ? `Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) pero hindi pa po ito nasa inyong cart. Gusto niyo po bang idagdag ito ngayon?`
+          : `Opo! Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`;
         return {
           found: true,
           available: true,
@@ -3837,13 +3939,13 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
           matchedViaTypo,
           item: matchedItem,
           queriedProduct: queried,
-          reply: `Opo! Available po ang aming ${matchedItem.name} (₱${Number(matchedItem.price || 0).toFixed(2)}) ngayon sa Diner's Cafe. Gusto niyo po bang idagdag ito sa inyong order?`
+          reply: availReply
         };
       }
 
       const alts = pickAlts(matchedItem.category_name);
       const altText = alts.length > 0
-        ? ` Sa halip, available po ngayon ang aming ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}!`
+        ? ` Sa halip, available po ngayon ang aming ${formatItemListText(alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`))}!`
         : '';
       return {
         found: true,
@@ -3856,13 +3958,29 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
       };
     }
 
-    // Item does NOT exist on Diner's Cafe menu at all (e.g., hollowblocks, latte, chicken feet, ramen)
+    // Item does NOT exist on Diner's Cafe menu at all (e.g., hollowblocks, latte, americano, chicken feet, ramen)
     const alts = pickAlts(null);
+    const formattedAlts = formatItemListText(alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`));
     const altText = alts.length > 0
       ? (inferredCategoryKeyword === 'drink'
-        ? ` Sa halip, available po sa aming Drinks & Milktea ang ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`
-        : ` Available po ngayon ang aming ${alts.map(a => `${a.name} (₱${Number(a.price || 0).toFixed(2)})`).join(', ')}.`)
+        ? ` Sa halip, available po sa aming Drinks & Milktea ang ${formattedAlts}.`
+        : ` Available po ngayon ang aming ${formattedAlts}.`)
       : '';
+
+    let missingReply;
+    if (isMissingItemQuestion) {
+      const wasRecentlyUnavailable = Array.isArray(sessionCtx?.lastUnavailableItems) &&
+        sessionCtx.lastUnavailableItems.some(u => normalize(u) === queriedNorm);
+      const hasCartItems = Boolean(sessionCtx && Array.isArray(sessionCtx.cart) && sessionCtx.cart.length > 0);
+      missingReply = (wasRecentlyUnavailable || hasCartItems)
+        ? `Paumanhin po, hindi po ito naidagdag sa inyong cart dahil wala po kaming ${queried} sa menu ng Diner's Cafe.${altText} Gusto niyo po bang pumili ng kapalit o tingnan ang buong menu?`
+        : `Paumanhin po, pero wala po kaming ${queried} sa menu ng Diner's Cafe.${altText} Gusto niyo po bang tingnan ang buong menu?`;
+    } else if (inferredCategoryKeyword) {
+      missingReply = `Paumanhin po, pero wala po kaming ${queried} sa menu ng Diner's Cafe.${altText} Gusto niyo po bang tingnan ang buong menu?`;
+    } else {
+      missingReply = `Paumanhin po, pero wala po kaming ${queried} sa Diner's Cafe — nagse-serve po kami ng freshly prepared drinks, milktea, burgers, pasta, pizza, wings, at rice meals.${altText} Gusto niyo po bang tingnan ang buong menu?`;
+    }
+
     return {
       found: false,
       available: false,
@@ -3870,7 +3988,7 @@ async function checkLiveProductAvailability(rawText = '', options = {}) {
       item: null,
       queriedProduct: queried,
       alternatives: alts,
-      reply: `Paumanhin po, pero wala po kaming ${queried} sa Diner's Cafe — nagse-serve po kami ng freshly prepared drinks, milktea, burgers, pasta, pizza, wings, at rice meals.${altText} Gusto niyo po bang tingnan ang buong menu?`
+      reply: missingReply
     };
   } catch (err) {
     console.warn('[checkLiveProductAvailability Warning]', err.message);
@@ -3948,10 +4066,15 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
   // Handles "1 biscoff cheesecake, 1 oreo milktea", "Garlic shrimp pizza\nHungarian pizza", or bare exact menu item names like "Garlic shrimp pizza"
   const isNonOrderInquiryOrCommand =
     rawText.includes('?') ||
-    /\b(?:may|meron|mayroon|available|magkano|kano|presyo|price|ano|anong|saan|kailan|paano|pano|bakit|picture|photo|pic|itsura|recommend|bestseller|menu|cart|kart|checkout|check\s*out|cancel|remove|alisin|tanggalin|open|bukas|sarado|gcash|cash|xendit|delivery|pickup|pick\s*up|dine\s*in|hindi|di\s+ko|wala|reset)\b/i.test(norm) ||
+    /\b(?:may|meron|mayroon|available|magkano|kano|presyo|price|ano|anong|saan|asan|nasaan|kailan|paano|pano|bakit|picture|photo|pic|itsura|recommend|bestseller|menu|cart|kart|checkout|check\s*out|cancel|remove|alisin|tanggalin|open|bukas|sarado|gcash|cash|xendit|delivery|pickup|pick\s*up|dine\s*in|hindi|di\s+ko|wala|reset)\b/i.test(norm) ||
     /(?:name|phone|address|landmark)\s*[:=-]/i.test(rawText);
 
-  if (isMultiItemOrderText(rawText) || !isNonOrderInquiryOrCommand) {
+  const hasOrderConjMultiItem =
+    !isNonOrderInquiryOrCommand &&
+    isBatchAddIntent(rawText) &&
+    /(?:,|\b(?:and|tsaka|saka|tapos|pati|\+)\b)/i.test(rawText);
+
+  if (isMultiItemOrderText(rawText) || hasOrderConjMultiItem || !isNonOrderInquiryOrCommand) {
     try {
       const [allMenu] = await db.query(`
         SELECT m.id, m.name, m.price, m.synonyms, m.is_available,
@@ -3965,8 +4088,13 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
       const menuRows = allMenu || [];
       if (!session.cart) session.cart = [];
 
-      if (isMultiItemOrderText(rawText)) {
+      if (isMultiItemOrderText(rawText) || hasOrderConjMultiItem) {
         const addedItems = executeBatchAdd(session.cart, rawText, menuRows);
+        const unmatchedItems = Array.isArray(addedItems?.unmatchedItems) ? addedItems.unmatchedItems : [];
+        const oosItems = Array.isArray(addedItems?.outOfStockItems) ? addedItems.outOfStockItems : [];
+        if (unmatchedItems.length > 0) {
+          session.lastUnavailableItems = unmatchedItems;
+        }
         if (addedItems && addedItems.length > 0) {
           const cartTotal = session.cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 1)), 0);
           session.order_subtotal = cartTotal;
@@ -3975,14 +4103,32 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
           session.current_step = 'AWAITING_CHECKOUT_CONFIRM';
           await saveSession(session);
           const resp = formatUpdatedCartResponse(session.cart);
-          await sendQuickReplies(psid, resp.text, resp.quickReplies);
+          const unavailNotice = unmatchedItems.length > 0
+            ? `\n\n⚠️ ${buildUnavailableItemsNotice(unmatchedItems, menuRows)}`
+            : '';
+          const oosNotice = oosItems.length > 0
+            ? `\n\n⚠️ Paalala po: Out of stock sa ngayon ang ${formatItemListText(oosItems)}.`
+            : '';
+          const combinedText = `${resp.text}${unavailNotice}${oosNotice}`;
+          await sendQuickReplies(psid, combinedText, resp.quickReplies);
           return {
             intent: 'BATCH_CART_ADD',
             confidence: 1.0,
             addedItems,
+            unmatchedItems,
             cartTotal,
-            replyLog: resp.text,
+            replyLog: combinedText,
             aiAction: 'ADD_TO_CART'
+          };
+        } else if (unmatchedItems.length > 0 && oosItems.length === 0) {
+          const unavailReply = `${buildUnavailableItemsNotice(unmatchedItems, menuRows)} Gusto niyo po bang tingnan ang buong menu?`;
+          await sendQuickReplies(psid, unavailReply, quickReplies);
+          await saveSession(session);
+          return {
+            intent: 'PRODUCT_AVAILABILITY_INQUIRY',
+            confidence: 0.98,
+            replyLog: unavailReply,
+            aiAction: 'NONE'
           };
         }
       }
@@ -4219,9 +4365,12 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     return await handleTextInput(psid, session, rawText, { skipAiGateway: true });
   }
 
-  // 0c. Live Product Availability & Direct Order Item Check ("May hollowblocks?", "pa order po ng isang latte", "pa order ng 1 biscoff chessecake")
-  const availCheck = await checkLiveProductAvailability(rawText, { allowOrderPhrases: true });
+  // 0c. Live Product Availability & Direct Order Item Check ("May hollowblocks?", "Asan ang americano?", "pa order po ng isang latte", "pa order ng 1 biscoff chessecake")
+  const availCheck = await checkLiveProductAvailability(rawText, { allowOrderPhrases: true, session });
   if (availCheck) {
+    if (!availCheck.found && availCheck.queriedProduct) {
+      session.lastUnavailableItems = [availCheck.queriedProduct];
+    }
     // If customer directly ordered an AVAILABLE real menu item, route it straight to handleOrderItemText so it adds to cart!
     if (availCheck.isOrderPhrase && availCheck.found && availCheck.available) {
       let orderInputText = rawText;
@@ -5273,8 +5422,17 @@ async function handleTextInput(psid, session, rawText, options = {}) {
       }
 
       const resp = formatRemovalResponse(removedItems, session.cart) || formatUpdatedCartResponse(session.cart);
-      await sendQuickReplies(psid, resp.text, resp.quickReplies);
-      return { intent: 'BATCH_CART_ADD', confidence: 1.0, addedItems, cartTotal, replyLog: resp.text };
+      const unmatchedItems = Array.isArray(addedItems?.unmatchedItems) ? addedItems.unmatchedItems : [];
+      if (unmatchedItems.length > 0) {
+        session.lastUnavailableItems = unmatchedItems;
+        await saveSession(session);
+      }
+      const unavailNotice = unmatchedItems.length > 0
+        ? `\n\n⚠️ ${buildUnavailableItemsNotice(unmatchedItems, candidates)}`
+        : '';
+      const finalBatchText = `${resp.text}${unavailNotice}`;
+      await sendQuickReplies(psid, finalBatchText, resp.quickReplies);
+      return { intent: 'BATCH_CART_ADD', confidence: 1.0, addedItems, unmatchedItems, cartTotal, replyLog: finalBatchText };
     } else if (addedItems && addedItems.outOfStockItems && addedItems.outOfStockItems.length > 0) {
       return { intent: 'BATCH_CART_ADD_OUT_OF_STOCK', confidence: 1.0, outOfStock: true };
     }
@@ -6197,6 +6355,18 @@ async function handleTextInput(psid, session, rawText, options = {}) {
         return await finalizeOrderSummaryAndPayment(psid, session);
       }
     } else {
+      const addonAvailCheck = await checkLiveProductAvailability(rawText, { allowOrderPhrases: false, session });
+      if (addonAvailCheck) {
+        if (!addonAvailCheck.found && addonAvailCheck.queriedProduct) {
+          session.lastUnavailableItems = [addonAvailCheck.queriedProduct];
+          await saveSession(session);
+        }
+        await sendQuickReplies(psid, addonAvailCheck.reply, [
+          { title: '📋 Tingnan ang Menu', payload: 'MENU_HOME' },
+          { title: '🛒 Tingnan ang Cart', payload: 'VIEW_CART' }
+        ]);
+        return { intent: 'PRODUCT_AVAILABILITY_INQUIRY', confidence: 0.98, replyLog: addonAvailCheck.reply };
+      }
       const addonReply = await handleAddonSelection(psid, session, rawText);
       return { intent: 'SELECT_ADDON', confidence: 1.0, replyLog: addonReply };
     }
@@ -7002,7 +7172,7 @@ function detectAddonInText(text) {
 /**
  * Prompt customer if they want to add add-ons for drinks & milk tea
  */
-async function promptDrinkAddons(psid, session, item, quantity) {
+async function promptDrinkAddons(psid, session, item, quantity, options = {}) {
   const qty = Math.max(1, parseInt(quantity, 10) || 1);
   if (!session.cart) session.cart = [];
 
@@ -7039,7 +7209,8 @@ async function promptDrinkAddons(psid, session, item, quantity) {
   await saveSession(session);
 
   const lineTotal = (drinkPrice * qty).toFixed(2);
-  const askAddonMsg = `Naidagdag na po ang ${qty}x ${baseDrink.name} (₱${lineTotal}) sa inyong cart! 🛒\n\nNais niyo po ba itong lagyan ng Add-ons tulad ng Pearls, Nata de Coco, o Cream Cheese (+₱20 bawat isa)?`;
+  const unavailBlock = options && options.unavailableNote ? `\n\n${options.unavailableNote}` : '';
+  const askAddonMsg = `Naidagdag na po ang ${qty}x ${baseDrink.name} (₱${lineTotal}) sa inyong cart! 🛒${unavailBlock}\n\nNais niyo po ba itong lagyan ng Add-ons tulad ng Pearls, Nata de Coco, o Cream Cheese (+₱20 bawat isa)?`;
   await sendQuickReplies(psid, askAddonMsg, [
     { title: 'Pearls (+₱20)', payload: 'ADDON_PEARLS' },
     { title: 'Nata de Coco (+₱20)', payload: 'ADDON_NATA' },
@@ -7384,6 +7555,11 @@ async function handleOrderItemText(psid, session, rawText, nlu) {
     `);
     if (!session.cart) session.cart = [];
     const addedItems = executeBatchAdd(session.cart, rawText, allMenu);
+    const unmatchedItems = Array.isArray(addedItems?.unmatchedItems) ? addedItems.unmatchedItems : [];
+    const oosItems = Array.isArray(addedItems?.outOfStockItems) ? addedItems.outOfStockItems : [];
+    if (unmatchedItems.length > 0) {
+      session.lastUnavailableItems = unmatchedItems;
+    }
     if (addedItems && addedItems.length > 0) {
       const cartTotal = session.cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 1)), 0);
       session.order_subtotal = cartTotal;
@@ -7392,8 +7568,15 @@ async function handleOrderItemText(psid, session, rawText, nlu) {
       session.current_step = 'AWAITING_CHECKOUT_CONFIRM';
       await saveSession(session);
       const resp = formatUpdatedCartResponse(session.cart);
-      await sendQuickReplies(psid, resp.text, resp.quickReplies);
-      return { intent: 'BATCH_CART_ADD', confidence: 1.0, addedItems, cartTotal, replyLog: resp.text };
+      const unavailNotice = unmatchedItems.length > 0
+        ? `\n\n⚠️ ${buildUnavailableItemsNotice(unmatchedItems, allMenu)}`
+        : '';
+      const oosNotice = oosItems.length > 0
+        ? `\n\n⚠️ Paalala po: Out of stock sa ngayon ang ${formatItemListText(oosItems)}.`
+        : '';
+      const combinedText = `${resp.text}${unavailNotice}${oosNotice}`;
+      await sendQuickReplies(psid, combinedText, resp.quickReplies);
+      return { intent: 'BATCH_CART_ADD', confidence: 1.0, addedItems, unmatchedItems, cartTotal, replyLog: combinedText };
     }
   }
 
@@ -9230,6 +9413,7 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
 
           const addedSummary = [];
           const outOfStockNotices = [];
+          const unavailableItems = [];
           const ambiguousItems = [];
           let promptedSingleUpsell = false;
 
@@ -9287,7 +9471,10 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
               }
             }
 
-            if (!dbItem) continue;
+            if (!dbItem) {
+              unavailableItems.push(reqName);
+              continue;
+            }
 
             if (isAmbiguous) {
               ambiguousItems.push({
@@ -9428,11 +9615,20 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
             };
           }
 
+          if (unavailableItems.length > 0) {
+            session.lastUnavailableItems = unavailableItems;
+          }
+
           if (addedSummary.length > 0) {
             const subtotal = calculateCartSubtotal(session.cart);
             const oosSuffix = outOfStockNotices.length > 0
-              ? `\n(Paalala: sold out na po ang ${outOfStockNotices.join(', ')}.)`
+              ? `\n(Paalala: sold out na po ang ${formatItemListText(outOfStockNotices)}.)`
               : '';
+            const unmentionedUnavailable = unavailableItems.filter(u => !new RegExp(u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(String(reply_message || '')));
+            const unavailSuffix = unmentionedUnavailable.length > 0
+              ? `\n\n⚠️ ${buildUnavailableItemsNotice(unmentionedUnavailable, rows)}`
+              : '';
+            const noticesSuffix = `${oosSuffix}${unavailSuffix}`;
 
             // One-shot multi-intent: extract provided checkout details from rawText
             const parsedInfo = parseCustomerInfo(rawText, session.dining_mode);
@@ -9455,7 +9651,7 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
             // If ALL required details are already provided, proceed directly to Order Summary Confirmation Gateway
             if (hasCompleteDetails) {
               await saveSession(session);
-              const addedAck = `${reply_message}\n\nNaidagdag na po sa cart: ${addedSummary.join(', ')}${oosSuffix}`;
+              const addedAck = `${reply_message}\n\nNaidagdag na po sa cart: ${addedSummary.join(', ')}${noticesSuffix}`;
               await sendTextMessage(psid, addedAck);
               const summaryRes = await finalizeOrderSummaryAndPayment(psid, session);
               return {
@@ -9483,7 +9679,7 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
               }
               if (!session.payment_mode) missing.push('Payment mode (Cash or GCash):');
 
-              const missingFieldsMsg = `${reply_message}\n\nNaidagdag: ${addedSummary.join(', ')}${oosSuffix}\nMode: ${session.dining_mode} | Payment: ${session.payment_mode || 'TBD'} | Subtotal: ${peso(subtotal)}\n\nPakibigay po ang natitirang detalye:\n${missing.join('\n')}`;
+              const missingFieldsMsg = `${reply_message}\n\nNaidagdag: ${addedSummary.join(', ')}${noticesSuffix}\nMode: ${session.dining_mode} | Payment: ${session.payment_mode || 'TBD'} | Subtotal: ${peso(subtotal)}\n\nPakibigay po ang natitirang detalye:\n${missing.join('\n')}`;
               await sendTextMessage(psid, missingFieldsMsg);
               return {
                 intent: 'AI_ONE_SHOT_ORDER',
@@ -9500,7 +9696,7 @@ async function executeAiAssistantTurn(psid, session, rawText, options = {}) {
 
             session.state = 'AWAITING_CHECKOUT_CONFIRM';
             await saveSession(session);
-            const cartText = `${reply_message}\n\nNaidagdag: ${addedSummary.join(', ')}${oosSuffix}\nCart subtotal: ${peso(subtotal)}. Nais na po ba ninyong mag-checkout o magdagdag pa? Ano pa po ang nais ninyong i-order o idagdag bago tayo mag-checkout?`;
+            const cartText = `${reply_message}\n\nNaidagdag: ${addedSummary.join(', ')}${noticesSuffix}\nCart subtotal: ${peso(subtotal)}. Nais na po ba ninyong mag-checkout o magdagdag pa? Ano pa po ang nais ninyong i-order o idagdag bago tayo mag-checkout?`;
             await sendTextMessage(psid, cartText);
             return {
               intent: 'AI_ADD_ITEM',

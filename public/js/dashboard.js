@@ -3929,20 +3929,18 @@ async function loadReports() {
         if (topItems.length === 0) {
           topTbody.innerHTML = `
             <tr>
-              <td colspan="4" style="text-align: center; padding: 22px; color: var(--text-muted);">
+              <td colspan="3" style="text-align: center; padding: 22px; color: var(--text-muted);">
                 No menu item sales recorded for this date range.
               </td>
             </tr>
           `;
         } else {
           topItems.forEach(item => {
-            const catName = item.category_name || item.category || 'Uncategorized';
             const units = item.total_units_sold !== undefined ? item.total_units_sold : (item.units_sold !== undefined ? item.units_sold : 0);
             const rev = parseFloat(item.total_revenue !== undefined ? item.total_revenue : (item.revenue !== undefined ? item.revenue : 0));
             const tr = document.createElement('tr');
             tr.innerHTML = `
               <td><strong>${escapeHtml(item.item_name || 'Item')}</strong></td>
-              <td>${escapeHtml(catName)}</td>
               <td>${units} units</td>
               <td><strong>${formatPhpCurrency(rev)}</strong></td>
             `;

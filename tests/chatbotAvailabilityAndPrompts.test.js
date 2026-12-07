@@ -559,6 +559,52 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(yesRes.replyLog || '', /Nandito po ako upang tulungan/i);
   });
 
+  await t.test('16. Multi-item order with unavailable item ("pa order nga ng biscoff cheesecake  and isang americano") reports missing item, "Asan ang americano?" explains instead of generic greeting, and unavailable coffee list uses proper grammar & coffee-first order', async () => {
+    clearSent();
+    const psid = 'TEST_MULTI_UNAVAIL_AMERICANO_1';
+    const session = await getSession(psid);
+    session.cart = [];
+
+    // 16a. "May latte po kayo?" -> coffee-first suggestions, natural Tagalog "at" grammar, no contradictory cafe spiel
+    const latteRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'May latte po kayo?');
+    assert.strictEqual(latteRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(latteRes.replyLog, /wala po kaming latte sa menu ng Diner's Cafe/i);
+    assert.doesNotMatch(latteRes.replyLog, /nagse-serve po kami ng freshly prepared drinks/i);
+    assert.match(latteRes.replyLog, /Caramel Macchiato \(₱149\.00\).*, at /i);
+
+    // 16b. "pa order nga ng biscoff cheesecake  and isang americano" -> adds Biscoff Cheesecake AND explicitly reports americano is unavailable
+    clearSent();
+    const mixedOrderRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'pa order nga ng biscoff cheesecake  and isang americano');
+    assert.strictEqual(mixedOrderRes.intent, 'BATCH_CART_ADD');
+    assert.strictEqual(session.cart.length, 1);
+    assert.match(session.cart[0].name, /Biscoff Cheesecake/i);
+    assert.match(mixedOrderRes.replyLog || '', /Biscoff Cheesecake/i);
+    assert.match(mixedOrderRes.replyLog || '', /wala po kaming americano/i);
+    assert.match(mixedOrderRes.replyLog || '', /Caramel Macchiato/i);
+
+    // 16c. Follow-up "Asan ang americano?" -> explains why it wasn't added instead of generic greeting
+    clearSent();
+    const whereRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Asan ang americano?');
+    assert.strictEqual(whereRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(whereRes.replyLog || '', /wala po kaming americano/i);
+    assert.match(whereRes.replyLog || '', /hindi po ito naidagdag/i);
+    assert.doesNotMatch(whereRes.replyLog || '', /Magandang araw po! Nandito po ako upang tulungan/i);
+
+    // 16d. Follow-up "Asan ang biscoff cheesecake?" -> confirms it is already in cart
+    clearSent();
+    const whereInCartRes = await nlpEngine.handleEmergencyBaristaFallback(psid, session, 'Asan ang biscoff cheesecake?');
+    assert.match(whereInCartRes.replyLog || '', /Nasa inyong cart na po ang 1x Biscoff Cheesecake/i);
+
+    // 16e. "Asan ang americano?" even while in AWAITING_DRINK_ADDON state -> still answers cleanly
+    clearSent();
+    session.state = 'AWAITING_DRINK_ADDON';
+    session.current_step = 'AWAITING_DRINK_ADDON';
+    const addonWhereRes = await nlpEngine.handleTextInput(psid, session, 'Asan ang americano?');
+    assert.strictEqual(addonWhereRes.intent, 'PRODUCT_AVAILABILITY_INQUIRY');
+    assert.match(addonWhereRes.replyLog || '', /wala po kaming americano/i);
+    assert.doesNotMatch(addonWhereRes.replyLog || '', /Nandito po ako upang tulungan/i);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}
