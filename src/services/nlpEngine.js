@@ -11,6 +11,7 @@ const db = require('../../database/db');
 const config = require('../config/config');
 const storeSettingsService = require('./storeSettingsService');
 const systemSettingsService = require('./systemSettingsService');
+const orderIssueService = require('./orderIssueService');
 const jwt = require('jsonwebtoken');
 const { createOrder, verifyOrderPayment } = require('./orderService');
 const xenditService = require('./xenditService');
@@ -3526,10 +3527,26 @@ async function handleOrderIssueComplaint(psid, session, rawText = '') {
     await saveSession(session);
   }
 
+  // Persist customer issue ticket so Admin Dashboard displays it permanently until resolved
+  let persistedIssue = null;
+  try {
+    persistedIssue = await orderIssueService.recordOrderIssue({
+      orderId: latestOrder?.id || null,
+      orderNumber: latestOrder?.order_number || session?.activeOrderNumber || null,
+      psid: String(psid),
+      customerName: session?.customer_name || 'Customer',
+      issueType: 'unreceived_order',
+      message: String(rawText || '').slice(0, 400)
+    });
+  } catch (issueErr) {
+    console.warn('[Order Issue Persistence Warning]', issueErr.message);
+  }
+
   // Broadcast real-time alert to Admin Dashboard so staff/rider can verify immediately
   try {
     if (notificationService && typeof notificationService.broadcastSSE === 'function') {
       notificationService.broadcastSSE('ORDER_ISSUE_REPORTED', {
+        issueId: persistedIssue?.id || null,
         psid: String(psid),
         orderId: latestOrder?.id || null,
         orderNumber: latestOrder?.order_number || session?.activeOrderNumber || 'N/A',

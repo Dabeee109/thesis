@@ -224,7 +224,10 @@ const API = {
         'RIDER_ORDER_ALERT',
         'DELIVERY_ASSIGNED',
         'FARE_OVERRIDDEN',
-        'COURIER_ESCALATION_NEEDED'
+        'COURIER_ESCALATION_NEEDED',
+        'SHARED_ADDRESS_ALERT',
+        'ORDER_ISSUE_REPORTED',
+        'ORDER_ISSUE_RESOLVED'
       ];
 
       sseEvents.forEach((evtName) => {

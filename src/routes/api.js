@@ -14,6 +14,8 @@ const settingsController = require('../controllers/settingsController');
 const promotionController = require('../controllers/promotionController');
 const xenditController = require('../controllers/xenditController');
 const webhookController = require('../controllers/webhookController');
+const orderIssueService = require('../services/orderIssueService');
+const notificationService = require('../services/notificationService');
 const inventoryRoutes = require('./inventoryRoutes');
 const rateLimit = require('express-rate-limit');
 
@@ -61,6 +63,31 @@ router.delete('/admin/menu/:id', authController.authMiddleware, menuController.d
 // 3. Order Operations Routes (FR3, FR4, FR7)
 router.get('/orders', authController.authMiddleware, orderController.getOrders);
 router.get('/orders/summary/kpis', authController.authMiddleware, orderController.getSummaryKPIs);
+router.get('/orders/issues', authController.authMiddleware, async (req, res) => {
+  try {
+    const issues = await orderIssueService.getOpenOrderIssues();
+    return res.json({ success: true, issues });
+  } catch (err) {
+    console.error('[Get Order Issues Error]', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to load order issues.' });
+  }
+});
+router.post('/orders/issues/:id/resolve', authController.authMiddleware, async (req, res) => {
+  try {
+    const resolvedBy = req.user?.full_name || req.user?.username || 'Admin';
+    const result = await orderIssueService.resolveOrderIssue(req.params.id, resolvedBy);
+    try {
+      notificationService.broadcastSSE('ORDER_ISSUE_RESOLVED', {
+        issueId: Number(req.params.id),
+        resolvedBy
+      });
+    } catch (_) {}
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('[Resolve Order Issue Error]', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to resolve order issue.' });
+  }
+});
 router.get('/orders/:id', authController.authMiddleware, orderController.getOrder);
 router.patch('/orders/:id/status', authController.authMiddleware, orderController.changeOrderStatus);
 router.put('/orders/:id/status', authController.authMiddleware, orderController.changeOrderStatus);

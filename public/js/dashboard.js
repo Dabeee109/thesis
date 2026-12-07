@@ -322,7 +322,10 @@ function switchTab(tabId) {
   document.getElementById('page-title').innerText = titles[tabId] || 'Dashboard';
 
   // Load specific tab data on switch
-  if (tabId === 'overview') loadStoreStatus();
+  if (tabId === 'overview') {
+    loadStoreStatus();
+    loadOrderIssues();
+  }
   if (tabId === 'orders') loadOrders();
   if (tabId === 'menu') loadMenu();
   if (tabId === 'bom-inventory') loadBomInventory();
@@ -361,6 +364,7 @@ async function refreshAllData() {
     loadStoreLocationSettings(),
     loadGcashSettings(),
     loadStoreStatus(),
+    loadOrderIssues(),
     loadOperatingHoursSettings()
   ]);
 }
@@ -419,6 +423,10 @@ function handleRealtimeEvent(eventType, data) {
     playOrderChime();
     API.toast(`🚨 Customer Order Issue (#${data.orderNumber || 'Recent'}): ${data.customerName || 'Customer'} reported an unreceived/missing order!`, 'error');
     loadOrders();
+    loadOrderIssues();
+  }
+  if (eventType === 'ORDER_ISSUE_RESOLVED') {
+    loadOrderIssues();
   }
   if (eventType === 'CANCELLATION_REQUEST_RESOLVED') {
     API.toast(`Order #${data.orderNumber} cancellation request was ${data.status}.`, 'info');
@@ -454,6 +462,76 @@ function handleRealtimeEvent(eventType, data) {
     loadStoreStatus();
   }
 }
+
+async function loadOrderIssues() {
+  const banner = document.getElementById('dashboard-order-issues-banner');
+  const listEl = document.getElementById('dashboard-order-issues-list');
+  const countEl = document.getElementById('dashboard-order-issues-count');
+  if (!banner || !listEl) return;
+
+  try {
+    const res = await API.get('/orders/issues');
+    const issues = (res && res.success && Array.isArray(res.issues)) ? res.issues : [];
+    if (issues.length === 0) {
+      banner.style.display = 'none';
+      listEl.innerHTML = '';
+      if (countEl) countEl.textContent = '0 Open';
+      return;
+    }
+
+    banner.style.display = 'block';
+    if (countEl) countEl.textContent = `${issues.length} Open`;
+
+    listEl.innerHTML = issues.map(issue => {
+      const ordNum = issue.order_number ? `#${String(issue.order_number).replace(/^#/, '')}` : 'Recent Order';
+      const createdStr = issue.created_at
+        ? new Date(issue.created_at).toLocaleString('en-PH', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+        : '';
+      const orderBtn = issue.order_id
+        ? `<button type="button" onclick="viewOrderDetails(${Number(issue.order_id)})" style="background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-weight: 800; font-size: 0.78rem; padding: 3px 9px; border-radius: 6px; cursor: pointer;">${escapeHtml(ordNum)} ↗</button>`
+        : `<span style="background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(248, 113, 113, 0.45); color: #fecaca; font-weight: 800; font-size: 0.78rem; padding: 3px 9px; border-radius: 6px;">${escapeHtml(ordNum)}</span>`;
+
+      return `
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; background: rgba(15, 10, 10, 0.55); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 8px;">
+          <div style="flex: 1; min-width: 220px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+              ${orderBtn}
+              <strong style="color: #fff; font-size: 0.88rem;">${escapeHtml(issue.customer_name || 'Customer')}</strong>
+              ${createdStr ? `<span style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(createdStr)}</span>` : ''}
+            </div>
+            <div style="font-size: 0.83rem; color: #fee2e2; line-height: 1.4;">
+              "${escapeHtml(issue.message || '')}"
+            </div>
+          </div>
+          <div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="resolveOrderIssueAlert(${Number(issue.id)})" style="padding: 6px 12px; font-weight: 700; border: 1px solid rgba(34, 197, 94, 0.55); color: #86efac; background: rgba(34, 197, 94, 0.14); cursor: pointer;">
+              ✅ Mark Resolved
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    console.warn('[loadOrderIssues Warning]', err.message);
+  }
+}
+
+async function resolveOrderIssueAlert(issueId) {
+  try {
+    const res = await API.post(`/orders/issues/${Number(issueId)}/resolve`, {});
+    if (res && res.success) {
+      API.toast('✅ Customer order issue marked as resolved.', 'success');
+      await loadOrderIssues();
+    } else {
+      API.toast((res && res.message) || 'Failed to resolve order issue.', 'error');
+    }
+  } catch (err) {
+    API.toast('Failed to resolve order issue.', 'error');
+  }
+}
+
+window.loadOrderIssues = loadOrderIssues;
+window.resolveOrderIssueAlert = resolveOrderIssueAlert;
 
 // ----------------------------------------------------------------------------
 // 1. KPI Stats Loader

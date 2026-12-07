@@ -186,6 +186,24 @@
             </div>
           </div>
 
+          <!-- Customer Order Issue Alerts (Unreceived / Missing / Wrong Order Reports) -->
+          <div id="dashboard-order-issues-banner" class="card" style="display: none; margin-bottom: 22px; background: rgba(127, 29, 29, 0.25); border: 1px solid rgba(239, 68, 68, 0.55); border-left: 4px solid #ef4444; padding: 16px 20px; border-radius: var(--radius-md);">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 1.25rem;">🚨</span>
+                <div>
+                  <h3 style="margin: 0; font-size: 1.02rem; color: #fecaca; font-weight: 800;">
+                    Customer Order Issue Alerts <span id="dashboard-order-issues-count" class="badge" style="margin-left: 6px; background: #ef4444; color: #fff; font-size: 0.72rem; padding: 2px 8px;">0 Open</span>
+                  </h3>
+                  <div style="font-size: 0.78rem; color: #fca5a5; margin-top: 2px;">
+                    Customers reported an unreceived, missing, or problematic order via Messenger. Verify with rider/staff and mark resolved once assisted.
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="dashboard-order-issues-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
+          </div>
+
           <!-- KPI Summary Cards -->
           <div class="kpi-grid">
             <div class="kpi-card">

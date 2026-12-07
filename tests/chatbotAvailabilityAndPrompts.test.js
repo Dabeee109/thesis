@@ -446,7 +446,27 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.match(res2.replyLog || '', /re-delivery|refund|Store Admin/i);
     assert.doesNotMatch(res2.replyLog || '', /Nandito po ako upang tulungan/i);
 
-    // 12c. Positive receipt or normal order must NOT trigger complaint handler
+    // 12c. Persistent order issue record exists, deduplicates follow-up, and resolves cleanly
+    const orderIssueService = require('../src/services/orderIssueService');
+    const openIssues = await orderIssueService.getOpenOrderIssues();
+    const matchedIssue = openIssues.find(i => i.order_number === 'DNR-20261207-7946');
+    assert.ok(matchedIssue, 'Order issue must be persisted in order_issues table');
+    assert.match(matchedIssue.message, /Hindi ko po na receive/i);
+    assert.match(matchedIssue.message, /Anong pwedeng gawin/i);
+    const resolved = await orderIssueService.resolveOrderIssue(matchedIssue.id, 'Admin');
+    assert.strictEqual(resolved.updated, true);
+    const afterResolve = await orderIssueService.getOpenOrderIssues();
+    assert.ok(!afterResolve.some(i => i.id === matchedIssue.id), 'Resolved issue must leave open issues list');
+
+    // 12d. Frontend SSE registration and Dashboard alert banner exist
+    const apiJs = fs.readFileSync(path.join(__dirname, '../public/js/api.js'), 'utf8');
+    const dashHtml = fs.readFileSync(path.join(__dirname, '../public/dashboard.html'), 'utf8');
+    assert.ok(apiJs.includes("'ORDER_ISSUE_REPORTED'"));
+    assert.ok(apiJs.includes("'ORDER_ISSUE_RESOLVED'"));
+    assert.ok(apiJs.includes("'SHARED_ADDRESS_ALERT'"));
+    assert.ok(dashHtml.includes('id="dashboard-order-issues-banner"'));
+
+    // 12e. Positive receipt or normal order must NOT trigger complaint handler
     assert.strictEqual(nlpEngine.isOrderIssueComplaint('Natanggap ko na po ang order ko', '', session), false);
     assert.strictEqual(nlpEngine.isOrderIssueComplaint('pa order ako ng 1 Classic Burger', '', session), false);
   });
