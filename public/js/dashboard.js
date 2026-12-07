@@ -415,6 +415,11 @@ function handleRealtimeEvent(eventType, data) {
     loadOrders();
     loadKPIs();
   }
+  if (eventType === 'ORDER_ISSUE_REPORTED') {
+    playOrderChime();
+    API.toast(`🚨 Customer Order Issue (#${data.orderNumber || 'Recent'}): ${data.customerName || 'Customer'} reported an unreceived/missing order!`, 'error');
+    loadOrders();
+  }
   if (eventType === 'CANCELLATION_REQUEST_RESOLVED') {
     API.toast(`Order #${data.orderNumber} cancellation request was ${data.status}.`, 'info');
     loadOrders();

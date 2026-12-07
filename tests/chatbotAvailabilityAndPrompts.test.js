@@ -425,6 +425,32 @@ test('Chatbot Product Availability Prompts, Live Menu Dispatch & Client-Side Sto
     assert.doesNotMatch(negRes.replyLog || '', /Senior Citizen o PWD ID/i);
   });
 
+  await t.test('12. Unreceived order complaint ("Hindi ko po na receive ung order ko po") and follow-up ("Anong pwedeng gawin?") escalate to Admin instead of prompting new order or generic greeting', async () => {
+    clearSent();
+    const psid = 'TEST_UNRECEIVED_ORDER_1';
+    const session = await getSession(psid);
+    session.activeOrderNumber = 'DNR-20261207-7946';
+    session.customer_name = 'James';
+
+    // 12a. Unreceived order complaint -> empathetic escalation referencing order #, NEVER "Pakisabi lamang po ang pangalan ng item at dami"
+    const res1 = await nlpEngine.handleTextInput(psid, session, 'Hindi ko po na receive ung order ko po');
+    assert.strictEqual(res1.intent, 'ORDER_ISSUE_COMPLAINT');
+    assert.match(res1.replyLog || '', /Paumanhin po|escalate|Store Admin/i);
+    assert.match(res1.replyLog || '', /DNR-20261207-7946/);
+    assert.doesNotMatch(res1.replyLog || '', /Pakisabi lamang po ang pangalan ng item at dami/i);
+
+    // 12b. Follow-up "Anong pwedeng gawin?" -> clear resolution steps, NEVER generic greeting
+    clearSent();
+    const res2 = await nlpEngine.handleTextInput(psid, session, 'Anong pwedeng gawin?');
+    assert.strictEqual(res2.intent, 'ORDER_ISSUE_COMPLAINT');
+    assert.match(res2.replyLog || '', /re-delivery|refund|Store Admin/i);
+    assert.doesNotMatch(res2.replyLog || '', /Nandito po ako upang tulungan/i);
+
+    // 12c. Positive receipt or normal order must NOT trigger complaint handler
+    assert.strictEqual(nlpEngine.isOrderIssueComplaint('Natanggap ko na po ang order ko', '', session), false);
+    assert.strictEqual(nlpEngine.isOrderIssueComplaint('pa order ako ng 1 Classic Burger', '', session), false);
+  });
+
   t.after(() => {
     if (fs.existsSync(testDbPath)) {
       try { fs.unlinkSync(testDbPath); } catch (_) {}

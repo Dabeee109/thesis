@@ -3458,6 +3458,114 @@ function isExplicitCheckoutRequest(rawText = '', normText = '') {
 }
 
 /**
+ * Detect unreceived / missing / wrong / damaged order complaints and follow-up support inquiries
+ * (e.g. "Hindi ko po na receive ung order ko po", "wala pang dumating", "maling order", "Anong pwedeng gawin?").
+ */
+function isOrderIssueComplaint(rawText = '', normText = '', session = null) {
+  const raw = String(rawText || '').trim();
+  const norm = normText || normalize(raw);
+  if (!norm) return false;
+
+  const isDirectIssue =
+    /\b(?:hindi|di|d|nde|wala|walang|never|didnt|didn\s*t|did\s*not|not|havent|haven\s*t)\b.{0,24}\b(?:na[\s-]*receive|nareceive|receive|received|natanggap|matanggap|dumating|dumadating|naihatid|nakuha|deliver|delivered)\b/i.test(norm) ||
+    /\b(?:missing\s*(?:order|item|items|food|drink)|kulang\s*(?:ang|yung|ung|po)?\s*(?:order|item|items|pagkain)|maling\s*(?:order|item)|wrong\s*(?:order|item|delivery)|natapon|spilled|damaged\s*(?:order|item))\b/i.test(norm);
+
+  if (isDirectIssue) return true;
+
+  // Follow-up resolution question right after reporting an unreceived/missing order (within 30 mins)
+  const hasRecentIssue = Boolean(
+    session &&
+    session.active_issue_order &&
+    session.active_issue_at &&
+    (Date.now() - Number(session.active_issue_at)) <= 30 * 60 * 1000
+  );
+  if (hasRecentIssue) {
+    const isResolutionFollowUp =
+      /\b(?:anong?\s*(?:pwede|puwede|pedeng|pwedeng|puwedeng|dapat)\s*(?:gawin|kong\s*gawin|naming\s*gawin)|pano\s*na|paano\s*na|what\s*(?:can\s*i\s*do|now|should\s*i\s*do)|refund|redeliver|re-?deliver|replace|replacement|palitan|staff|admin|rider|tulong|help)\b/i.test(norm);
+    if (isResolutionFollowUp) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Handle unreceived / missing / wrong order reports with empathetic guidance and live Admin Dashboard SSE alert.
+ */
+async function handleOrderIssueComplaint(psid, session, rawText = '') {
+  const norm = normalize(rawText);
+  let latestOrder = null;
+  try {
+    const [rows] = await db.query(
+      `SELECT o.id, o.order_number, o.status, o.total_amount, o.dining_mode, o.order_type
+       FROM orders o
+       JOIN customers c ON c.id = o.customer_id
+       WHERE c.psid = ?
+       ORDER BY o.id DESC
+       LIMIT 1`,
+      [String(psid)]
+    );
+    if (rows && rows.length > 0) latestOrder = rows[0];
+  } catch (_) {}
+
+  const orderNum = latestOrder?.order_number
+    ? `#${String(latestOrder.order_number).replace(/^#/, '')}`
+    : (session?.activeOrderNumber ? `#${String(session.activeOrderNumber).replace(/^#/, '')}` : null);
+  const orderRefText = orderNum ? ` (${orderNum})` : '';
+
+  const isFollowUpOnly = Boolean(
+    session &&
+    session.active_issue_order &&
+    session.active_issue_at &&
+    (Date.now() - Number(session.active_issue_at)) <= 30 * 60 * 1000 &&
+    !/\b(?:na[\s-]*receive|nareceive|receive|received|natanggap|dumating|missing|kulang|maling|wrong|natapon|spilled)\b/i.test(norm)
+  );
+
+  if (session) {
+    session.active_issue_order = latestOrder?.order_number || session.activeOrderNumber || 'RECENT_ORDER';
+    session.active_issue_at = Date.now();
+    await saveSession(session);
+  }
+
+  // Broadcast real-time alert to Admin Dashboard so staff/rider can verify immediately
+  try {
+    if (notificationService && typeof notificationService.broadcastSSE === 'function') {
+      notificationService.broadcastSSE('ORDER_ISSUE_REPORTED', {
+        psid: String(psid),
+        orderId: latestOrder?.id || null,
+        orderNumber: latestOrder?.order_number || session?.activeOrderNumber || 'N/A',
+        customerName: session?.customer_name || 'Customer',
+        message: String(rawText || '').slice(0, 240),
+        timestamp: new Date().toISOString()
+      });
+    }
+  } catch (_) {}
+
+  let replyMsg = '';
+  if (isFollowUpOnly) {
+    replyMsg = `Narito po ang mga maaari nating gawin para sa inyong order${orderRefText}:\n` +
+      `1. Ibe-verify po agad ng aming Store Admin sa rider ang delivery status at ia-arrange ang re-delivery kung hindi pa naihatid.\n` +
+      `2. Kung bayad na po ang inyong order (tulad ng GCash/Xendit) at nais ninyo ng replacement o refund, direktang aasikasuhin po ito ng aming Store Admin.\n\n` +
+      `Na-alert na po ang aming staff dito sa system. Pakisabi lang po ang detalye o mag-send ng screenshot kung kailangan, at personal po kayong sasagutin ng aming Admin dito sa chat.`;
+  } else {
+    replyMsg = `Paumanhin po sa abala! Na-report at na-escalate na po namin agad sa aming Store Admin at Rider Team ang inyong concern na hindi ninyo natanggap o may problema sa inyong order${orderRefText}.\n\n` +
+      `Kasalukuyan na po itong bine-verify ng aming staff. Maaari po ninyong sabihin kung nais ninyo ng:\n` +
+      `• Staff & Rider Verification / Re-delivery\n` +
+      `• Replacement o Refund assistance (kung bayad na)\n` +
+      `• Direktang tulong mula sa aming Store Admin dito sa chat.`;
+  }
+
+  await sendQuickReplies(psid, replyMsg, [
+    { title: '📋 Tingnan ang Menu', payload: 'MENU_HOME' }
+  ]);
+  return {
+    intent: 'ORDER_ISSUE_COMPLAINT',
+    confidence: 1.0,
+    replyLog: replyMsg,
+    aiAction: 'ESCALATE_ORDER_ISSUE'
+  };
+}
+
+/**
  * Parse polite standalone dining mode selections ("Dine in po", "Take out po", "Delivery po").
  */
 function parsePoliteDiningModeSelection(rawText = '', normText = '') {
@@ -3775,6 +3883,11 @@ async function handleEmergencyBaristaFallback(psid, session, rawText = '', fallb
     };
   }
 
+  // 0a4. Unreceived / Missing / Wrong Order Complaint & Follow-Up Resolution ("Hindi ko po na receive ung order ko po", "Anong pwedeng gawin?")
+  if (isOrderIssueComplaint(rawText, norm, session)) {
+    return await handleOrderIssueComplaint(psid, session, rawText);
+  }
+
   // 0b. Polite Dining Mode Selection ("Dine in po", "Take out po", "Delivery po")
   const diningPick = parsePoliteDiningModeSelection(rawText, norm);
   if (diningPick) {
@@ -3981,6 +4094,11 @@ async function handleTextInput(psid, session, rawText, options = {}) {
   // Dynamic Order Cancellation Guard (Status-Based Rules)
   if (isCancelTriggerWord(norm, rawText, null, session)) {
     return handleCancellationRequest(psid, session, rawText);
+  }
+
+  // Unreceived / Missing / Wrong Order Complaint & Support Escalation Guard (must run before LLM & order parsers)
+  if (isOrderIssueComplaint(rawText, norm, session)) {
+    return await handleOrderIssueComplaint(psid, session, rawText);
   }
 
   // GCash Reference Number Direct Interceptor
@@ -9820,6 +9938,8 @@ module.exports = {
   isExplicitFullMenuRequest,
   isExplicitViewCartRequest,
   isExplicitCheckoutRequest,
+  isOrderIssueComplaint,
+  handleOrderIssueComplaint,
   parsePoliteDiningModeSelection,
   buildLiveStoreHoursReply
 };
